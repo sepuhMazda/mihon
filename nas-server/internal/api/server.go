@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"mihon-nas-server/internal/cache"
 	"mihon-nas-server/internal/cbz"
@@ -406,12 +407,14 @@ func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	entries, err := s.store.WalkChapters(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	entries, err := s.store.WalkChapters(ctx)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("walk storage: %v", err))
 		return
 	}
-	stats, err := s.idx.ReplaceAll(r.Context(), entries)
+	stats, err := s.idx.ReplaceAll(ctx, entries)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("update index: %v", err))
 		return

@@ -521,31 +521,53 @@ func (s *SMBStore) RenameChapter(ctx context.Context, sourceDir, mangaDir, oldCh
 func (s *SMBStore) WalkChapters(ctx context.Context) ([]ChapterEntry, error) {
 	var out []ChapterEntry
 	err := s.withShare(ctx, func(share *smb2.Share) error {
+		out = out[:0]
+		refreshDeadline := func() {
+			if s.conn != nil && s.cfg.OpTimeout > 0 {
+				_ = s.conn.SetDeadline(time.Now().Add(s.cfg.OpTimeout))
+			}
+		}
+
 		root := s.joinPath()
 		if root != "" {
 			if err := share.MkdirAll(root, 0o755); err != nil {
 				return err
 			}
 		}
+		refreshDeadline()
 		sources, err := share.ReadDir(root)
 		if err != nil {
 			return err
 		}
 		for _, srcInfo := range sources {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if !srcInfo.IsDir() || strings.HasPrefix(srcInfo.Name(), ".") || srcInfo.Name() == "_sync" {
 				continue
 			}
+			refreshDeadline()
 			mangas, err := share.ReadDir(s.joinPath(srcInfo.Name()))
 			if err != nil {
-				continue
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+					continue
+				}
+				return fmt.Errorf("read source dir %q: %w", srcInfo.Name(), err)
 			}
 			for _, mangaInfo := range mangas {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if !mangaInfo.IsDir() || strings.HasPrefix(mangaInfo.Name(), ".") {
 					continue
 				}
+				refreshDeadline()
 				chapters, err := share.ReadDir(s.joinPath(srcInfo.Name(), mangaInfo.Name()))
 				if err != nil {
-					continue
+					if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+						continue
+					}
+					return fmt.Errorf("read manga dir %q/%q: %w", srcInfo.Name(), mangaInfo.Name(), err)
 				}
 				for _, chInfo := range chapters {
 					if chInfo.IsDir() || strings.HasPrefix(chInfo.Name(), ".") {

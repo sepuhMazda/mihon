@@ -91,7 +91,7 @@ func main() {
 
 	// If index is empty on boot, perform a background reindex to recover existing NAS files.
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		count, err := idx.Count(ctx)
 		if err != nil || count > 0 {
