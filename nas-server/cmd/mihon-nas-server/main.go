@@ -15,6 +15,7 @@ import (
 	"mihon-nas-server/internal/fetcher"
 	"mihon-nas-server/internal/index"
 	"mihon-nas-server/internal/storage"
+	"mihon-nas-server/internal/translate"
 )
 
 func main() {
@@ -61,6 +62,20 @@ func main() {
 	}
 	defer fetchMgr.Close()
 
+	transStore, err := translate.OpenStore(cfg.TranslationDBPath, cfg.FetchWorkDir, store)
+	if err != nil {
+		log.Fatalf("translation store init: %v", err)
+	}
+	defer func() { _ = transStore.Close() }()
+
+	translator := translate.NewService(translate.Config{
+		BaseURL:     cfg.LLMBaseURL,
+		APIKey:      cfg.LLMAPIKey,
+		TextModel:   cfg.LLMTextModel,
+		VisionModel: cfg.LLMVisionModel,
+		Timeout:     cfg.LLMTimeout,
+	}, transStore)
+
 	handler, err := api.NewServer(
 		cfg.APIToken,
 		cfg.MaxUploadBytes,
@@ -68,6 +83,7 @@ func main() {
 		idx,
 		readCache,
 		fetchMgr,
+		translator,
 	)
 	if err != nil {
 		log.Fatalf("api server init: %v", err)

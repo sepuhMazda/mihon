@@ -16,6 +16,7 @@ import (
 	"mihon-nas-server/internal/fetcher"
 	"mihon-nas-server/internal/index"
 	"mihon-nas-server/internal/storage"
+	"mihon-nas-server/internal/translate"
 )
 
 func makeTestCBZ(t *testing.T, files map[string][]byte) []byte {
@@ -61,7 +62,7 @@ func newTestServer(t *testing.T) (*httptest.Server, string) {
 	t.Cleanup(fm.Close)
 
 	const token = "secret-test-token"
-	srv, err := NewServer(token, 10*1024*1024, store, idx, rc, fm)
+	srv, err := NewServer(token, 10*1024*1024, store, idx, rc, fm, nil)
 	if err != nil {
 		t.Fatalf("server: %v", err)
 	}
@@ -220,7 +221,7 @@ func TestOversizedChapterReadsDirectlyWithoutCaching(t *testing.T) {
 		t.Fatal(err)
 	}
 	const token = "tok"
-	srv, err := NewServer(token, 10*1024*1024, store, idx, rc, nil)
+	srv, err := NewServer(token, 10*1024*1024, store, idx, rc, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,5 +446,115 @@ func TestLibrarySyncLifecycle(t *testing.T) {
 	_ = resp.Body.Close()
 	if !bytes.Equal(got, fakeGzip) {
 		t.Fatalf("downloaded snapshot mismatch")
+	}
+}
+
+func TestTranslationCachingAndFallback(t *testing.T) {
+	llmCalls := 0
+	mock9Router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer router-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		model := req["model"].(string)
+		if model == "vision-refuse" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"finish_reason": "content_filter", "message": map[string]string{"content": "I cannot process this image."}},
+				},
+			})
+			return
+		}
+		llmCalls++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{
+					"finish_reason": "stop",
+					"message": map[string]string{
+						"content": `{"translations":[{"i":0,"t":"Selamat pagi!"},{"i":1,"t":"Ayo berangkat!"}]}`,
+					},
+				},
+			},
+		})
+	}))
+	defer mock9Router.Close()
+
+	tmp := t.TempDir()
+	store, _ := storage.NewLocalStore(filepath.Join(tmp, "nas"))
+	idx, _ := index.Open(filepath.Join(tmp, "index.db"))
+	defer idx.Close()
+	rc, _ := cache.NewChapterCache(filepath.Join(tmp, "cache"), 4<<20)
+	tStore, err := translate.OpenStore(filepath.Join(tmp, "translations.db"), filepath.Join(tmp, "work"), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tStore.Close()
+
+	svc := translate.NewService(translate.Config{
+		BaseURL:     mock9Router.URL,
+		APIKey:      "router-key",
+		TextModel:   "deepseek-chat",
+		VisionModel: "vision-refuse",
+	}, tStore)
+
+	const token = "tok"
+	srv, _ := NewServer(token, 10<<20, store, idx, rc, nil, svc)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// 1. Vision refusal returns 422 needs_ocr_fallback
+	vBody, _ := json.Marshal(translate.TranslateVisionRequest{
+		PageHash:    "deadbeef",
+		TargetLang:  "id",
+		ImageBase64: "AAAA",
+	})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/translate/vision", bytes.NewReader(vBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 on vision refusal, got %d", resp.StatusCode)
+	}
+
+	// 2. OCR+Text translates once via 9Router and caches permanently
+	bBody, _ := json.Marshal(translate.TranslateBlocksRequest{
+		PageHash:   "deadbeef",
+		TargetLang: "id",
+		SourceLang: "ja",
+		Blocks: []translate.Block{
+			{Box: [4]float64{0.1, 0.1, 0.4, 0.2}, Original: "おはよう！", BgColor: "#FFFFFF"},
+			{Box: [4]float64{0.5, 0.5, 0.8, 0.6}, Original: "行こう！", BgColor: "#FFFFFF"},
+		},
+	})
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/translate/blocks", bytes.NewReader(bBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr1 translate.PageTranslation
+	_ = json.NewDecoder(resp.Body).Decode(&tr1)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(tr1.Blocks) != 2 || tr1.Blocks[0].Translated != "Selamat pagi!" {
+		t.Fatalf("unexpected translation result: status=%d tr=%#v", resp.StatusCode, tr1)
+	}
+
+	// 3. Second call hits permanent SQLite cache -> llmCalls MUST stay 1!
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/api/v1/translate/page?hash=deadbeef&lang=id", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr2 translate.PageTranslation
+	_ = json.NewDecoder(resp.Body).Decode(&tr2)
+	_ = resp.Body.Close()
+	if !tr2.Cached || tr2.Blocks[1].Translated != "Ayo berangkat!" || llmCalls != 1 {
+		t.Fatalf("expected cached hit with llmCalls=1, got llmCalls=%d tr=%#v", llmCalls, tr2)
 	}
 }

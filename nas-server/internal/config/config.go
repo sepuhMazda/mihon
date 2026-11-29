@@ -19,15 +19,21 @@ type Config struct {
 	SMBPassword      string
 	SMBRootSubdir    string
 	LocalRootDir     string
-	DBPath           string
-	CacheDir         string
-	FetchWorkDir     string
-	MaxCacheBytes    int64
-	MaxUploadBytes   int64
-	MaxFetchJobBytes int64
-	SMBDialTimeout   time.Duration
-	SMBOpTimeout     time.Duration
-	MaxConcurrentSMB int
+	DBPath            string
+	TranslationDBPath string
+	CacheDir          string
+	FetchWorkDir      string
+	MaxCacheBytes     int64
+	MaxUploadBytes    int64
+	MaxFetchJobBytes  int64
+	SMBDialTimeout    time.Duration
+	SMBOpTimeout      time.Duration
+	MaxConcurrentSMB  int
+	LLMBaseURL        string
+	LLMAPIKey         string
+	LLMTextModel      string
+	LLMVisionModel    string
+	LLMTimeout        time.Duration
 }
 
 func LoadFromEnv() (Config, error) {
@@ -42,15 +48,21 @@ func LoadFromEnv() (Config, error) {
 		SMBPassword:      os.Getenv("SMB_PASSWORD"),
 		SMBRootSubdir:    strings.Trim(envOrDefault("SMB_ROOT_SUBDIR", "mihon"), "/\\"),
 		LocalRootDir:     envOrDefault("LOCAL_ROOT_DIR", "/var/lib/mihon-nas/storage"),
-		DBPath:           envOrDefault("DB_PATH", "/var/lib/mihon-nas/index.db"),
-		CacheDir:         envOrDefault("CACHE_DIR", "/run/mihon-nas/read_cache"),
-		FetchWorkDir:     envOrDefault("FETCH_WORK_DIR", "/run/mihon-nas/fetch_work"),
-		MaxCacheBytes:    envInt64OrDefault("MAX_CACHE_MB", 128) * 1024 * 1024,
-		MaxUploadBytes:   envInt64OrDefault("MAX_UPLOAD_MB", 512) * 1024 * 1024,
-		MaxFetchJobBytes: envInt64OrDefault("MAX_FETCH_JOB_MB", 96) * 1024 * 1024,
-		SMBDialTimeout:   time.Duration(envIntOrDefault("SMB_DIAL_TIMEOUT_SEC", 5)) * time.Second,
-		SMBOpTimeout:     time.Duration(envIntOrDefault("SMB_OP_TIMEOUT_SEC", 60)) * time.Second,
-		MaxConcurrentSMB: envIntOrDefault("MAX_CONCURRENT_SMB", 2),
+		DBPath:            envOrDefault("DB_PATH", "/var/lib/mihon-nas/index.db"),
+		TranslationDBPath: envOrDefault("TRANSLATION_DB_PATH", "/var/lib/mihon-nas/translations.db"),
+		CacheDir:          envOrDefault("CACHE_DIR", "/run/mihon-nas/read_cache"),
+		FetchWorkDir:      envOrDefault("FETCH_WORK_DIR", "/run/mihon-nas/fetch_work"),
+		MaxCacheBytes:     envInt64OrDefault("MAX_CACHE_MB", 128) * 1024 * 1024,
+		MaxUploadBytes:    envInt64OrDefault("MAX_UPLOAD_MB", 512) * 1024 * 1024,
+		MaxFetchJobBytes:  envInt64OrDefault("MAX_FETCH_JOB_MB", 96) * 1024 * 1024,
+		SMBDialTimeout:    time.Duration(envIntOrDefault("SMB_DIAL_TIMEOUT_SEC", 5)) * time.Second,
+		SMBOpTimeout:      time.Duration(envIntOrDefault("SMB_OP_TIMEOUT_SEC", 60)) * time.Second,
+		MaxConcurrentSMB:  envIntOrDefault("MAX_CONCURRENT_SMB", 2),
+		LLMBaseURL:        strings.TrimRight(envOrDefault("LLM_BASE_URL", "http://100.104.112.122:20128/v1"), "/"),
+		LLMAPIKey:         strings.TrimSpace(os.Getenv("LLM_API_KEY")),
+		LLMTextModel:      strings.TrimSpace(os.Getenv("LLM_TEXT_MODEL")),
+		LLMVisionModel:    strings.TrimSpace(os.Getenv("LLM_VISION_MODEL")),
+		LLMTimeout:        time.Duration(envIntOrDefault("LLM_TIMEOUT_SEC", 90)) * time.Second,
 	}
 
 	if cfg.APIToken == "" {

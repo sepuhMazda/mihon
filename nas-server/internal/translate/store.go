@@ -1,0 +1,260 @@
+package translate
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"mihon-nas-server/internal/storage"
+)
+
+type Block struct {
+	Box        [4]float64 `json:"box"`
+	Original   string     `json:"original"`
+	Translated string     `json:"translated"`
+	BgColor    string     `json:"bg_color,omitempty"`
+	TextColor  string     `json:"text_color,omitempty"`
+}
+
+type PageTranslation struct {
+	PageHash   string  `json:"page_hash"`
+	TargetLang string  `json:"target_lang"`
+	SourceLang string  `json:"source_lang"`
+	Engine     string  `json:"engine"`
+	Blocks     []Block `json:"blocks"`
+	UpdatedAt  int64   `json:"updated_at"`
+	Cached     bool    `json:"cached,omitempty"`
+}
+
+type Store struct {
+	db         *sql.DB
+	dbPath     string
+	backupWork string
+	nasStore   storage.Store
+
+	backupMu    sync.Mutex
+	backupTimer *time.Timer
+	closed      bool
+}
+
+func OpenStore(dbPath, backupWorkDir string, nasStore storage.Store) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create translation db dir: %w", err)
+	}
+
+	// Auto-recover from NAS backup if local DB doesn't exist yet.
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) && nasStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		if data, rErr := nasStore.GetSyncFile(ctx, "translations.db"); rErr == nil && len(data) > 0 {
+			if wErr := os.WriteFile(dbPath, data, 0o644); wErr == nil {
+				log.Printf("recovered translations.db from NAS (%d bytes)", len(data))
+			}
+		}
+		cancel()
+	}
+
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+
+	schema := `
+	CREATE TABLE IF NOT EXISTS translations (
+		page_hash   TEXT NOT NULL,
+		target_lang TEXT NOT NULL,
+		source_lang TEXT NOT NULL DEFAULT 'auto',
+		engine      TEXT NOT NULL DEFAULT '',
+		blocks_gzip BLOB NOT NULL,
+		updated_at  INTEGER NOT NULL,
+		PRIMARY KEY (page_hash, target_lang)
+	);
+	CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at);
+	`
+	if _, err := db.Exec(schema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("init translations schema: %w", err)
+	}
+
+	return &Store{
+		db:         db,
+		dbPath:     dbPath,
+		backupWork: backupWorkDir,
+		nasStore:   nasStore,
+	}, nil
+}
+
+func (s *Store) Close() error {
+	s.backupMu.Lock()
+	s.closed = true
+	if s.backupTimer != nil {
+		s.backupTimer.Stop()
+	}
+	s.backupMu.Unlock()
+	return s.db.Close()
+}
+
+func (s *Store) Get(ctx context.Context, pageHash, targetLang string) (*PageTranslation, bool, error) {
+	var (
+		sourceLang string
+		engine     string
+		compressed []byte
+		updatedAt  int64
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT source_lang, engine, blocks_gzip, updated_at
+		FROM translations
+		WHERE page_hash = ? AND target_lang = ?
+	`, strings.ToLower(pageHash), strings.ToLower(targetLang)).Scan(&sourceLang, &engine, &compressed, &updatedAt)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+
+	blocks, err := gunzipBlocks(compressed)
+	if err != nil {
+		return nil, false, fmt.Errorf("decode cached translation: %w", err)
+	}
+	return &PageTranslation{
+		PageHash:   strings.ToLower(pageHash),
+		TargetLang: strings.ToLower(targetLang),
+		SourceLang: sourceLang,
+		Engine:     engine,
+		Blocks:     blocks,
+		UpdatedAt:  updatedAt,
+		Cached:     true,
+	}, true, nil
+}
+
+func (s *Store) Put(ctx context.Context, tr PageTranslation) error {
+	compressed, err := gzipBlocks(tr.Blocks)
+	if err != nil {
+		return err
+	}
+	now := tr.UpdatedAt
+	if now == 0 {
+		now = time.Now().Unix()
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO translations(page_hash, target_lang, source_lang, engine, blocks_gzip, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(page_hash, target_lang) DO UPDATE SET
+			source_lang = excluded.source_lang,
+			engine      = excluded.engine,
+			blocks_gzip = excluded.blocks_gzip,
+			updated_at  = excluded.updated_at
+	`, strings.ToLower(tr.PageHash), strings.ToLower(tr.TargetLang), tr.SourceLang, tr.Engine, compressed, now)
+	if err != nil {
+		return err
+	}
+	s.scheduleBackupToNAS()
+	return nil
+}
+
+func (s *Store) Delete(ctx context.Context, pageHash, targetLang string) error {
+	_, err := s.db.ExecContext(ctx, `
+		DELETE FROM translations WHERE page_hash = ? AND target_lang = ?
+	`, strings.ToLower(pageHash), strings.ToLower(targetLang))
+	if err == nil {
+		s.scheduleBackupToNAS()
+	}
+	return err
+}
+
+func (s *Store) Count(ctx context.Context) (int, error) {
+	var total int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM translations`).Scan(&total)
+	return total, err
+}
+
+func (s *Store) scheduleBackupToNAS() {
+	if s.nasStore == nil || s.backupWork == "" {
+		return
+	}
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	if s.closed {
+		return
+	}
+	if s.backupTimer != nil {
+		s.backupTimer.Reset(30 * time.Second)
+		return
+	}
+	s.backupTimer = time.AfterFunc(30*time.Second, func() {
+		s.backupToNASNow()
+	})
+}
+
+func (s *Store) backupToNASNow() {
+	if err := os.MkdirAll(s.backupWork, 0o755); err != nil {
+		return
+	}
+	snapPath := filepath.Join(s.backupWork, fmt.Sprintf("translations_snap_%d.db", time.Now().UnixNano()))
+	defer func() { _ = os.Remove(snapPath) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// VACUUM INTO creates a consistent standalone SQLite snapshot inside RAM tmpfs (/run).
+	if _, err := s.db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", strings.ReplaceAll(snapPath, "'", "''"))); err != nil {
+		log.Printf("translation db snapshot failed: %v", err)
+		return
+	}
+	data, err := os.ReadFile(snapPath)
+	if err != nil {
+		return
+	}
+	if err := s.nasStore.PutSyncFile(ctx, "translations.db", data); err != nil {
+		log.Printf("translation db NAS backup failed: %v", err)
+		return
+	}
+	log.Printf("backed up translations.db to NAS (%d bytes)", len(data))
+}
+
+func gzipBlocks(blocks []Block) ([]byte, error) {
+	raw, err := json.Marshal(blocks)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	if _, err := gw.Write(raw); err != nil {
+		_ = gw.Close()
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func gunzipBlocks(data []byte) ([]Block, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	raw, err := io.ReadAll(gr)
+	if err != nil {
+		return nil, err
+	}
+	var blocks []Block
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return nil, err
+	}
+	return blocks, nil
+}

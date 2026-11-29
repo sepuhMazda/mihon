@@ -612,9 +612,41 @@ func (s *SMBStore) PutSyncSnapshot(ctx context.Context, data []byte) error {
 }
 
 func (s *SMBStore) GetSyncSnapshot(ctx context.Context) ([]byte, error) {
+	return s.GetSyncFile(ctx, "library_latest.tachibk")
+}
+
+func (s *SMBStore) PutSyncFile(ctx context.Context, filename string, data []byte) error {
+	if err := ValidateSegment(filename); err != nil {
+		return err
+	}
+	return s.withShare(ctx, func(share *smb2.Share) error {
+		syncDir := s.joinPath("_sync")
+		if err := share.MkdirAll(syncDir, 0o755); err != nil {
+			return fmt.Errorf("mkdir sync dir: %w", err)
+		}
+		finalPath := s.joinPath("_sync", filename)
+		tmpPath := finalPath + ".tmp"
+		if err := writeSMBBytes(share, tmpPath, data); err != nil {
+			return err
+		}
+		if err := share.Rename(tmpPath, finalPath); err != nil {
+			_ = share.Remove(finalPath)
+			if err2 := share.Rename(tmpPath, finalPath); err2 != nil {
+				_ = share.Remove(tmpPath)
+				return fmt.Errorf("rename sync file %q: %w", filename, err2)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *SMBStore) GetSyncFile(ctx context.Context, filename string) ([]byte, error) {
+	if err := ValidateSegment(filename); err != nil {
+		return nil, err
+	}
 	var data []byte
 	err := s.withShare(ctx, func(share *smb2.Share) error {
-		f, err := share.Open(s.joinPath("_sync", "library_latest.tachibk"))
+		f, err := share.Open(s.joinPath("_sync", filename))
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return ErrNotFound

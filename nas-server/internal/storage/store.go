@@ -48,6 +48,8 @@ type Store interface {
 	WalkChapters(ctx context.Context) ([]ChapterEntry, error)
 	PutSyncSnapshot(ctx context.Context, data []byte) error
 	GetSyncSnapshot(ctx context.Context) ([]byte, error)
+	PutSyncFile(ctx context.Context, filename string, data []byte) error
+	GetSyncFile(ctx context.Context, filename string) ([]byte, error)
 	Close() error
 }
 

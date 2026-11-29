@@ -368,6 +368,40 @@ func (s *LocalStore) GetSyncSnapshot(_ context.Context) ([]byte, error) {
 	return data, nil
 }
 
+func (s *LocalStore) PutSyncFile(_ context.Context, filename string, data []byte) error {
+	if err := ValidateSegment(filename); err != nil {
+		return err
+	}
+	syncDir := filepath.Join(s.rootDir, "_sync")
+	if err := os.MkdirAll(syncDir, 0o755); err != nil {
+		return err
+	}
+	finalPath := filepath.Join(syncDir, filename)
+	tmpPath := finalPath + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func (s *LocalStore) GetSyncFile(_ context.Context, filename string) ([]byte, error) {
+	if err := ValidateSegment(filename); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(s.rootDir, "_sync", filename))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
 func (s *LocalStore) Close() error { return nil }
 
 func removeIfEmpty(dir string) error {
