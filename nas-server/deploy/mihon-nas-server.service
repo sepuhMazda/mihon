@@ -1,0 +1,21 @@
+[Unit]
+Description=Mihon Remote NAS Storage Server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jenaela
+Group=jenaela
+EnvironmentFile=/etc/mihon-nas/config.env
+RuntimeDirectory=mihon-nas
+RuntimeDirectoryMode=0750
+ExecStart=/usr/local/bin/mihon-nas-server
+Restart=always
+RestartSec=5
+MemoryMax=384M
+NoNewPrivileges=true
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

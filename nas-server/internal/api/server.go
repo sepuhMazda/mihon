@@ -1,0 +1,592 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"mihon-nas-server/internal/cache"
+	"mihon-nas-server/internal/cbz"
+	"mihon-nas-server/internal/fetcher"
+	"mihon-nas-server/internal/index"
+	"mihon-nas-server/internal/storage"
+)
+
+const ServerVersion = "1.3.0"
+
+type Server struct {
+	apiToken       string
+	maxUploadBytes int64
+	store          storage.Store
+	idx            *index.SQLiteIndex
+	readCache      *cache.ChapterCache
+	fetchMgr       *fetcher.Manager
+	mux            *http.ServeMux
+}
+
+func NewServer(
+	apiToken string,
+	maxUploadBytes int64,
+	store storage.Store,
+	idx *index.SQLiteIndex,
+	readCache *cache.ChapterCache,
+	fetchMgr *fetcher.Manager,
+) (*Server, error) {
+	s := &Server{
+		apiToken:       apiToken,
+		maxUploadBytes: maxUploadBytes,
+		store:          store,
+		idx:            idx,
+		readCache:      readCache,
+		fetchMgr:       fetchMgr,
+		mux:            http.NewServeMux(),
+	}
+	s.routes()
+	return s, nil
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("/api/v1/health", s.withAuth(s.handleHealth))
+	s.mux.HandleFunc("/api/v1/manifest", s.withAuth(s.handleManifest))
+	s.mux.HandleFunc("/api/v1/chapter", s.withAuth(s.handleChapter))
+	s.mux.HandleFunc("/api/v1/chapter/pages", s.withAuth(s.handleChapterPages))
+	s.mux.HandleFunc("/api/v1/chapter/page", s.withAuth(s.handleChapterPage))
+	s.mux.HandleFunc("/api/v1/manga", s.withAuth(s.handleManga))
+	s.mux.HandleFunc("/api/v1/rename", s.withAuth(s.handleRename))
+	s.mux.HandleFunc("/api/v1/reindex", s.withAuth(s.handleReindex))
+	s.mux.HandleFunc("/api/v1/jobs/fetch", s.withAuth(s.handleSubmitFetchJob))
+	s.mux.HandleFunc("/api/v1/jobs/", s.withAuth(s.handleGetFetchJob))
+	s.mux.HandleFunc("/api/v1/jobs", s.withAuth(s.handleListFetchJobs))
+	s.mux.HandleFunc("/api/v1/sync/library/meta", s.withAuth(s.handleSyncLibraryMeta))
+	s.mux.HandleFunc("/api/v1/sync/library", s.withAuth(s.handleSyncLibrary))
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(auth, prefix) {
+			writeError(w, http.StatusUnauthorized, "missing bearer token")
+			return
+		}
+		token := strings.TrimPrefix(auth, prefix)
+		if subtle.ConstantTimeCompare([]byte(token), []byte(s.apiToken)) != 1 {
+			writeError(w, http.StatusUnauthorized, "invalid api token")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	storeHealth := s.store.Health(r.Context())
+	count, _ := s.idx.Count(r.Context())
+	usedCache, maxCache := s.readCache.Stats()
+
+	status := "ok"
+	code := http.StatusOK
+	if !storeHealth.OK {
+		status = "degraded"
+		code = http.StatusServiceUnavailable
+	}
+
+	writeJSON(w, code, map[string]any{
+		"status":           status,
+		"version":          ServerVersion,
+		"storage_ok":       storeHealth.OK,
+		"storage_error":    storeHealth.Error,
+		"nas_free_bytes":   storeHealth.FreeBytes,
+		"nas_total_bytes":  storeHealth.TotalBytes,
+		"indexed_chapters": count,
+		"cache_used_bytes": usedCache,
+		"cache_max_bytes":  maxCache,
+	})
+}
+
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	m, err := s.idx.GetManifest(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	etag := fmt.Sprintf(`"rev-%d"`, m.Revision)
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
+	sourceDir := r.URL.Query().Get("source")
+	mangaDir := r.URL.Query().Get("manga")
+	chapterDir := storage.NormalizeChapterBase(r.URL.Query().Get("chapter"))
+
+	if err := validateChapterParams(sourceDir, mangaDir, chapterDir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	switch r.Method {
+	case http.MethodPut:
+		s.handleUploadChapter(w, r, sourceDir, mangaDir, chapterDir)
+	case http.MethodDelete:
+		if err := s.store.DeleteChapter(r.Context(), sourceDir, mangaDir, chapterDir); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("delete failed: %v", err))
+			return
+		}
+		s.readCache.Invalidate(cache.KeyFor(sourceDir, mangaDir, chapterDir))
+		if err := s.idx.DeleteChapter(r.Context(), sourceDir, mangaDir, chapterDir); err != nil {
+			log.Printf("index delete chapter error: %v", err)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleUploadChapter(w http.ResponseWriter, r *http.Request, sourceDir, mangaDir, chapterDir string) {
+	written, pageCount, err := s.store.PutChapterStream(
+		r.Context(),
+		sourceDir,
+		mangaDir,
+		chapterDir,
+		r.Body,
+		s.maxUploadBytes,
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrTooLarge):
+			writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+		case errors.Is(err, storage.ErrInvalidCBZ):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("write to NAS failed: %v", err))
+		}
+		return
+	}
+
+	s.readCache.Invalidate(cache.KeyFor(sourceDir, mangaDir, chapterDir))
+
+	if err := s.idx.UpsertChapter(r.Context(), sourceDir, mangaDir, chapterDir, written, pageCount); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("update index failed: %v", err))
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stored":     true,
+		"source":     sourceDir,
+		"manga":      mangaDir,
+		"chapter":    chapterDir,
+		"size_bytes": written,
+		"page_count": pageCount,
+	})
+}
+
+func (s *Server) handleChapterPages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sourceDir := r.URL.Query().Get("source")
+	mangaDir := r.URL.Query().Get("manga")
+	chapterDir := storage.NormalizeChapterBase(r.URL.Query().Get("chapter"))
+	if err := validateChapterParams(sourceDir, mangaDir, chapterDir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// Skip RAM cache for chapters larger than the RAM cache budget to prevent OOM.
+	if s.shouldReadDirect(r.Context(), sourceDir, mangaDir, chapterDir) {
+		pages, err := s.store.InspectChapterDirect(r.Context(), sourceDir, mangaDir, chapterDir)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "chapter not found")
+				return
+			}
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("inspect chapter: %v", err))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"pages": pages})
+		return
+	}
+
+	localCBZ, err := s.fetchChapterCached(r, sourceDir, mangaDir, chapterDir)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "chapter not found")
+			return
+		}
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("fetch chapter: %v", err))
+		return
+	}
+
+	pages, err := cbz.Inspect(localCBZ)
+	if err != nil {
+		s.readCache.Invalidate(cache.KeyFor(sourceDir, mangaDir, chapterDir))
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("inspect cbz: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pages": pages,
+	})
+}
+
+func (s *Server) handleChapterPage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sourceDir := r.URL.Query().Get("source")
+	mangaDir := r.URL.Query().Get("manga")
+	chapterDir := storage.NormalizeChapterBase(r.URL.Query().Get("chapter"))
+	if err := validateChapterParams(sourceDir, mangaDir, chapterDir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pageIndex, err := strconv.Atoi(r.URL.Query().Get("index"))
+	if err != nil || pageIndex < 0 {
+		writeError(w, http.StatusBadRequest, "invalid page index")
+		return
+	}
+
+	headersSent := false
+	onHeaders := func(contentType string, size uint64) {
+		headersSent = true
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if size > 0 {
+			w.Header().Set("Content-Length", strconv.FormatUint(size, 10))
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+
+	if s.shouldReadDirect(r.Context(), sourceDir, mangaDir, chapterDir) {
+		err = s.store.WriteChapterPageDirect(r.Context(), sourceDir, mangaDir, chapterDir, pageIndex, w, onHeaders)
+		if err != nil && !headersSent {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "chapter not found")
+				return
+			}
+			writeError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+
+	localCBZ, err := s.fetchChapterCached(r, sourceDir, mangaDir, chapterDir)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "chapter not found")
+			return
+		}
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("fetch chapter: %v", err))
+		return
+	}
+
+	err = cbz.WritePage(localCBZ, pageIndex, w, onHeaders)
+	if err != nil && !headersSent {
+		writeError(w, http.StatusNotFound, err.Error())
+	}
+}
+
+func (s *Server) handleManga(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sourceDir := r.URL.Query().Get("source")
+	mangaDir := r.URL.Query().Get("manga")
+	if err := storage.ValidateSegment(sourceDir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := storage.ValidateSegment(mangaDir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if err := s.store.DeleteManga(r.Context(), sourceDir, mangaDir); err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("delete manga: %v", err))
+		return
+	}
+	s.readCache.ClearAll()
+	if err := s.idx.DeleteManga(r.Context(), sourceDir, mangaDir); err != nil {
+		log.Printf("index delete manga error: %v", err)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+type renameRequest struct {
+	Type      string `json:"type"` // "manga" or "chapter"
+	SourceDir string `json:"source"`
+	MangaDir  string `json:"manga"`
+	OldName   string `json:"old_name"`
+	NewName   string `json:"new_name"`
+}
+
+func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req renameRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	switch req.Type {
+	case "manga":
+		if err := s.store.RenameManga(r.Context(), req.SourceDir, req.OldName, req.NewName); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "manga not found")
+				return
+			}
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		s.readCache.ClearAll()
+		if err := s.idx.RenameManga(r.Context(), req.SourceDir, req.OldName, req.NewName); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"renamed": true})
+	case "chapter":
+		if err := s.store.RenameChapter(r.Context(), req.SourceDir, req.MangaDir, req.OldName, req.NewName); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "chapter not found")
+				return
+			}
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		s.readCache.Invalidate(cache.KeyFor(req.SourceDir, req.MangaDir, req.OldName))
+		s.readCache.Invalidate(cache.KeyFor(req.SourceDir, req.MangaDir, req.NewName))
+		if err := s.idx.RenameChapter(r.Context(), req.SourceDir, req.MangaDir, req.OldName, req.NewName); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"renamed": true})
+	default:
+		writeError(w, http.StatusBadRequest, "type must be 'manga' or 'chapter'")
+	}
+}
+
+func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	entries, err := s.store.WalkChapters(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("walk storage: %v", err))
+		return
+	}
+	stats, err := s.idx.ReplaceAll(r.Context(), entries)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("update index: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) handleSubmitFetchJob(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.fetchMgr == nil {
+		writeError(w, http.StatusServiceUnavailable, "server-side fetch is disabled")
+		return
+	}
+	var req fetcher.FetchRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	snap, err := s.fetchMgr.Submit(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
+func (s *Server) handleGetFetchJob(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.fetchMgr == nil {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	jobID := strings.TrimPrefix(r.URL.Path, "/api/v1/jobs/")
+	if jobID == "" || strings.Contains(jobID, "/") {
+		writeError(w, http.StatusBadRequest, "invalid job id")
+		return
+	}
+	snap, ok := s.fetchMgr.Get(jobID)
+	if !ok {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleListFetchJobs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.fetchMgr == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": s.fetchMgr.List()})
+}
+
+func (s *Server) handleSyncLibraryMeta(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	meta, err := s.idx.GetSyncMeta(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// If SQLite was recreated while a snapshot already exists on NAS, recover metadata automatically.
+	if !meta.Exists {
+		if data, err := s.store.GetSyncSnapshot(r.Context()); err == nil && len(data) > 0 {
+			sum := sha256.Sum256(data)
+			if recovered, uErr := s.idx.UpdateSyncMeta(r.Context(), int64(len(data)), hex.EncodeToString(sum[:]), "recovered"); uErr == nil {
+				meta = recovered
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func (s *Server) handleSyncLibrary(w http.ResponseWriter, r *http.Request) {
+	const maxSyncBytes = 64 * 1024 * 1024
+	switch r.Method {
+	case http.MethodGet:
+		data, err := s.store.GetSyncSnapshot(r.Context())
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "no library snapshot stored yet")
+				return
+			}
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("read sync snapshot: %v", err))
+			return
+		}
+		meta, _ := s.idx.GetSyncMeta(r.Context())
+		w.Header().Set("Content-Type", "application/gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Header().Set("X-Sync-Revision", strconv.FormatInt(meta.Revision, 10))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+
+	case http.MethodPut:
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxSyncBytes+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("read body: %v", err))
+			return
+		}
+		if len(data) > maxSyncBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "sync snapshot exceeds 64 MB limit")
+			return
+		}
+		// Mihon/Jihon .tachibk files are always gzip-compressed protobuf (magic bytes 1F 8B).
+		if len(data) < 2 || data[0] != 0x1F || data[1] != 0x8B {
+			writeError(w, http.StatusBadRequest, "invalid tachibk gzip snapshot")
+			return
+		}
+		if err := s.store.PutSyncSnapshot(r.Context(), data); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("store sync snapshot: %v", err))
+			return
+		}
+		sum := sha256.Sum256(data)
+		deviceName := strings.TrimSpace(r.Header.Get("X-Device-Name"))
+		if len(deviceName) > 64 {
+			deviceName = deviceName[:64]
+		}
+		meta, err := s.idx.UpdateSyncMeta(r.Context(), int64(len(data)), hex.EncodeToString(sum[:]), deviceName)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("update sync meta: %v", err))
+			return
+		}
+		writeJSON(w, http.StatusOK, meta)
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) shouldReadDirect(ctx context.Context, sourceDir, mangaDir, chapterDir string) bool {
+	_, maxBytes := s.readCache.Stats()
+	if maxBytes <= 0 {
+		return true
+	}
+	// If already cached, never hit SMB to check size.
+	if s.readCache.Has(cache.KeyFor(sourceDir, mangaDir, chapterDir)) {
+		return false
+	}
+	size, err := s.store.ChapterSize(ctx, sourceDir, mangaDir, chapterDir)
+	if err != nil {
+		return false
+	}
+	return size > maxBytes
+}
+
+func (s *Server) fetchChapterCached(r *http.Request, sourceDir, mangaDir, chapterDir string) (string, error) {
+	key := cache.KeyFor(sourceDir, mangaDir, chapterDir)
+	return s.readCache.GetOrFetch(r.Context(), key, func(ctx context.Context, dst io.Writer) (int64, error) {
+		return s.store.CopyChapterToWriter(ctx, sourceDir, mangaDir, chapterDir, dst)
+	})
+}
+
+func validateChapterParams(sourceDir, mangaDir, chapterDir string) error {
+	if err := storage.ValidateSegment(sourceDir); err != nil {
+		return fmt.Errorf("invalid source: %w", err)
+	}
+	if err := storage.ValidateSegment(mangaDir); err != nil {
+		return fmt.Errorf("invalid manga: %w", err)
+	}
+	if err := storage.ValidateSegment(chapterDir); err != nil {
+		return fmt.Errorf("invalid chapter: %w", err)
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, code int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
