@@ -8,9 +8,15 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.chapter.model.toSChapter
 import eu.kanade.domain.manga.model.getComicInfo
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.download.remote.RemoteDownloadCache
+import eu.kanade.tachiyomi.data.download.remote.RemoteFetchJobSnapshot
+import eu.kanade.tachiyomi.data.download.remote.RemoteFetchPageRequest
+import eu.kanade.tachiyomi.data.download.remote.RemoteFetchRequest
+import eu.kanade.tachiyomi.data.download.remote.RemoteStorageClient
 import eu.kanade.tachiyomi.data.library.LibraryUpdateNotifier
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.UnmeteredSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -51,6 +57,7 @@ import mihon.core.archive.ZipWriter
 import mihon.core.metro.AppCoroutineScope
 import mihon.data.cache.ChapterCache
 import nl.adaptivity.xmlutil.serialization.XML
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.ImageUtil
@@ -62,8 +69,10 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.RemoteStoragePreferences
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.i18n.MR
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
@@ -88,6 +97,10 @@ class Downloader(
     private val getTracks: GetTracks,
     private val store: DownloadStore,
     private val notifier: DownloadNotifier,
+    private val networkHelper: NetworkHelper,
+    private val remoteStoragePreferences: RemoteStoragePreferences,
+    private val remoteStorageClient: RemoteStorageClient,
+    private val remoteDownloadCache: RemoteDownloadCache,
 ) {
     /**
      * Queue where active downloads are kept.
@@ -117,6 +130,9 @@ class Downloader(
 
     init {
         scope.launch(Dispatchers.Main, CoroutineStart.UNDISPATCHED) {
+            withContext(Dispatchers.IO) {
+                File(context.cacheDir, REMOTE_STAGING_DIR).deleteRecursively()
+            }
             addAllToQueue(withContext(Dispatchers.IO) { store.restore() })
         }
     }
@@ -356,7 +372,9 @@ class Downloader(
         val source = sourceManager.get(manga.source) as? HttpSource ?: return false
         val wasEmpty = queueState.value.isEmpty()
         val chaptersToQueue = withContext(Dispatchers.IO) {
-            val downloadedChapterIds = provider.findDownloadedChapterIds(chapters, manga, source)
+            val localDownloadedIds = provider.findDownloadedChapterIds(chapters, manga, source)
+            val remoteDownloadedIds = remoteDownloadCache.getDownloadedChapterIds(chapters, manga.title, manga.source)
+            val downloadedChapterIds = localDownloadedIds + remoteDownloadedIds
             val queuedChapterIds = queueState.value.mapTo(HashSet()) { it.chapter.id }
             chapters
                 // Filter out those already downloaded.
@@ -409,6 +427,11 @@ class Downloader(
      * @param pagesStarted completed once every page has a slot.
      */
     private suspend fun downloadChapter(download: Download, slots: Semaphore, pagesStarted: CompletableDeferred<Unit>) {
+        if (remoteStoragePreferences.isConfiguredAndEnabled()) {
+            downloadChapterToRemote(download, slots, pagesStarted)
+            return
+        }
+
         val mangaDir = provider.getMangaDir(download.manga.title, download.source).getOrElse { e ->
             download.status = Download.State.ERROR
             notifier.onError(e.message, download.chapter.name, download.manga.title, download.manga.id)
@@ -515,6 +538,252 @@ class Downloader(
             logcat(LogPriority.ERROR, error)
             download.status = Download.State.ERROR
             notifier.onError(error.message, download.chapter.name, download.manga.title, download.manga.id)
+        }
+    }
+
+    private suspend fun downloadChapterToRemote(
+        download: Download,
+        slots: Semaphore,
+        pagesStarted: CompletableDeferred<Unit>,
+    ) {
+        val sourceDirName = provider.getSourceDirName(download.source)
+        val mangaDirName = provider.getMangaDirName(download.manga.title)
+        val chapterDirname = provider.getChapterDirName(
+            download.chapter.name,
+            download.chapter.scanlator,
+            download.chapter.url,
+        )
+
+        if (remoteDownloadCache.isChapterDownloaded(
+                download.chapter.name,
+                download.chapter.scanlator,
+                download.chapter.url,
+                download.manga.title,
+                download.manga.source,
+            )
+        ) {
+            download.status = Download.State.DOWNLOADED
+            return
+        }
+
+        val stagingParent = File(context.cacheDir, "$REMOTE_STAGING_DIR/${download.chapter.id}_${System.nanoTime()}")
+
+        try {
+            val pageList = download.pages ?: run {
+                val pages = download.source.getPageList(download.chapter.toSChapter())
+                if (pages.isEmpty()) {
+                    throw Exception(context.stringResource(MR.strings.page_list_empty_error))
+                }
+                val reIndexedPages = pages.mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
+                download.pages = reIndexedPages
+                reIndexedPages
+            }
+
+            download.status = Download.State.DOWNLOADING
+
+            // Stage 2: Let Jetson Nano fetch images directly to NAS when enabled and source has no custom interceptors.
+            if (remoteStoragePreferences.preferServerFetch.get() && canUseServerSideFetch(download.source)) {
+                val handled = tryServerSideFetch(
+                    download = download,
+                    pageList = pageList,
+                    sourceDirName = sourceDirName,
+                    mangaDirName = mangaDirName,
+                    chapterDirname = chapterDirname,
+                    slots = slots,
+                    pagesStarted = pagesStarted,
+                )
+                if (handled) return
+                pageList.forEach {
+                    it.status = Page.State.Queue
+                    it.progress = 0
+                }
+            }
+
+            if (context.cacheDir.usableSpace < MIN_DISK_SPACE) {
+                download.status = Download.State.ERROR
+                notifier.onError(
+                    context.stringResource(MR.strings.download_insufficient_space),
+                    download.chapter.name,
+                    download.manga.title,
+                    download.manga.id,
+                )
+                return
+            }
+
+            if (!stagingParent.mkdirs()) {
+                download.status = Download.State.ERROR
+                notifier.onError(
+                    "Failed to create remote staging directory",
+                    download.chapter.name,
+                    download.manga.title,
+                    download.manga.id,
+                )
+                return
+            }
+
+            val stagingUni = UniFile.fromFile(stagingParent)!!
+            val tmpDir = stagingUni.createDirectory(chapterDirname + TMP_DIR_SUFFIX)!!
+
+            coroutineScope {
+                pageList.forEach { page ->
+                    slots.acquire()
+                    launch(Dispatchers.IO) {
+                        if (page.imageUrl.isNullOrEmpty()) {
+                            page.status = Page.State.LoadPage
+                            try {
+                                page.imageUrl = download.source.getImageUrl(page)
+                            } catch (e: Throwable) {
+                                page.status = Page.State.Error(e)
+                            }
+                        }
+                        getOrDownloadImage(page, download, tmpDir)
+                        notifier.onProgressChange(download)
+                    }.invokeOnCompletion { slots.release() }
+                }
+                pagesStarted.complete(Unit)
+            }
+
+            if (!isDownloadSuccessful(download, tmpDir)) {
+                download.status = Download.State.ERROR
+                return
+            }
+
+            createComicInfoFile(tmpDir, download.manga, download.chapter, download.source)
+
+            val cbzUni = stagingUni.createFile("$chapterDirname.cbz")!!
+            ZipWriter(context, cbzUni).use { writer ->
+                tmpDir.listFiles()?.forEach { file ->
+                    writer.write(file)
+                }
+            }
+            val cbzFile = File(stagingParent, "$chapterDirname.cbz")
+            remoteStorageClient.uploadChapter(sourceDirName, mangaDirName, chapterDirname, cbzFile)
+            remoteDownloadCache.addChapter(sourceDirName, mangaDirName, chapterDirname, download.manga.source)
+            download.status = Download.State.DOWNLOADED
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            logcat(LogPriority.ERROR, error) { "Remote NAS download/upload failed" }
+            download.status = Download.State.ERROR
+            notifier.onError(error.message, download.chapter.name, download.manga.title, download.manga.id)
+        } finally {
+            stagingParent.deleteRecursively()
+        }
+    }
+
+    /**
+     * Sources with custom OkHttp interceptors (e.g. image descramblers or dynamic auth signers)
+     * must download images on-device so their interceptor pipeline runs intact.
+     */
+    private fun canUseServerSideFetch(source: HttpSource): Boolean {
+        val defaultInterceptors = networkHelper.client.interceptors.mapTo(HashSet()) { it::class }
+        val customInterceptors = source.client.interceptors.filterNot { it::class in defaultInterceptors }
+        return customInterceptors.isEmpty()
+    }
+
+    /**
+     * Resolves image URLs + headers/cookies on-device, submits a fetch job to Jetson Nano,
+     * and polls until completion. Returns true if handled, or false to fall back to device upload.
+     */
+    private suspend fun tryServerSideFetch(
+        download: Download,
+        pageList: List<Page>,
+        sourceDirName: String,
+        mangaDirName: String,
+        chapterDirname: String,
+        slots: Semaphore,
+        pagesStarted: CompletableDeferred<Unit>,
+    ): Boolean {
+        coroutineScope {
+            pageList.forEach { page ->
+                if (page.imageUrl.isNullOrEmpty()) {
+                    slots.acquire()
+                    launch(Dispatchers.IO) {
+                        page.status = Page.State.LoadPage
+                        try {
+                            page.imageUrl = download.source.getImageUrl(page)
+                        } catch (e: Throwable) {
+                            page.status = Page.State.Error(e)
+                        }
+                    }.invokeOnCompletion { slots.release() }
+                }
+            }
+        }
+
+        val resolvedUrls = pageList.map { it.imageUrl }
+        if (resolvedUrls.any { it.isNullOrBlank() || (!it.startsWith("http://") && !it.startsWith("https://")) }) {
+            return false
+        }
+
+        val baseHeaders = buildMap {
+            val h = download.source.headers
+            for (i in 0 until h.size) {
+                put(h.name(i), h.value(i))
+            }
+        }
+        val fetchPages = resolvedUrls.map { rawUrl ->
+            val url = rawUrl!!
+            val pageHeaders = baseHeaders.toMutableMap()
+            val httpUrl = url.toHttpUrlOrNull()
+            if (httpUrl != null) {
+                val cookies = networkHelper.cookieJar.get(httpUrl)
+                if (cookies.isNotEmpty() && !pageHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }) {
+                    pageHeaders["Cookie"] = cookies.joinToString("; ") { "${it.name}=${it.value}" }
+                }
+            }
+            RemoteFetchPageRequest(url = url, headers = pageHeaders)
+        }
+
+        val comicInfoXml = buildComicInfoXml(download.manga, download.chapter, download.source)
+        val submitted = try {
+            remoteStorageClient.submitFetchJob(
+                RemoteFetchRequest(
+                    source = sourceDirName,
+                    manga = mangaDirName,
+                    chapter = chapterDirname,
+                    comicInfoXml = comicInfoXml,
+                    pages = fetchPages,
+                ),
+            )
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            logcat(LogPriority.WARN, e) { "Server-side fetch submit failed, falling back to device upload" }
+            return false
+        }
+
+        pagesStarted.complete(Unit)
+
+        while (true) {
+            delay(1.seconds)
+            val snap = remoteStorageClient.getFetchJob(submitted.jobId)
+            val doneCount = snap.completedPages.coerceIn(0, pageList.size)
+            for (i in 0 until doneCount) {
+                if (pageList[i].status != Page.State.Ready) {
+                    pageList[i].progress = 100
+                    pageList[i].status = Page.State.Ready
+                }
+            }
+            notifier.onProgressChange(download)
+
+            when (snap.status) {
+                RemoteFetchJobSnapshot.STATUS_COMPLETED -> {
+                    pageList.forEach {
+                        it.progress = 100
+                        it.status = Page.State.Ready
+                    }
+                    remoteDownloadCache.addChapter(sourceDirName, mangaDirName, chapterDirname, download.manga.source)
+                    download.status = Download.State.DOWNLOADED
+                    return true
+                }
+                RemoteFetchJobSnapshot.STATUS_NEEDS_FALLBACK -> {
+                    logcat(LogPriority.INFO) {
+                        "Jetson server fetch needs fallback for ${download.chapter.name}: ${snap.error}"
+                    }
+                    return false
+                }
+                RemoteFetchJobSnapshot.STATUS_FAILED -> {
+                    throw Exception(snap.error.ifBlank { "Remote server fetch failed" })
+                }
+            }
         }
     }
 
@@ -703,15 +972,11 @@ class Downloader(
         tmpDir.delete()
     }
 
-    /**
-     * Creates a ComicInfo.xml file inside the given directory.
-     */
-    private suspend fun createComicInfoFile(
-        dir: UniFile,
+    private suspend fun buildComicInfoXml(
         manga: Manga,
         chapter: Chapter,
         source: HttpSource,
-    ) {
+    ): String {
         val categories = getCategories.await(manga.id).map { it.name.trim() }.takeUnless { it.isEmpty() }
         val urls = getTracks.await(manga.id)
             .mapNotNull { track ->
@@ -727,11 +992,23 @@ class Downloader(
             categories,
             source.name,
         )
+        return xml.encodeToString(ComicInfo.serializer(), comicInfo)
+    }
+
+    /**
+     * Creates a ComicInfo.xml file inside the given directory.
+     */
+    private suspend fun createComicInfoFile(
+        dir: UniFile,
+        manga: Manga,
+        chapter: Chapter,
+        source: HttpSource,
+    ) {
+        val comicInfoString = buildComicInfoXml(manga, chapter, source)
 
         // Remove the old file
         dir.findFile(COMIC_INFO_FILE)?.delete()
         dir.createFile(COMIC_INFO_FILE)!!.openOutputStream().use {
-            val comicInfoString = xml.encodeToString(ComicInfo.serializer(), comicInfo)
             it.write(comicInfoString.toByteArray())
         }
     }
@@ -846,6 +1123,7 @@ class Downloader(
         const val WARNING_NOTIF_TIMEOUT_MS = 30_000L
         const val CHAPTERS_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 15
         private const val DOWNLOADS_QUEUED_WARNING_THRESHOLD = 30
+        private const val REMOTE_STAGING_DIR = "remote_dl_staging"
     }
 }
 

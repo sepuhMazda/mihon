@@ -5,6 +5,9 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.download.remote.RemoteChapterRef
+import eu.kanade.tachiyomi.data.download.remote.RemoteDownloadCache
+import eu.kanade.tachiyomi.data.download.remote.RemoteStorageClient
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -51,6 +54,8 @@ class DownloadManager(
     private val downloadPreferences: DownloadPreferences,
     private val downloader: Downloader,
     private val pendingDeleter: DownloadPendingDeleter,
+    private val remoteDownloadCache: RemoteDownloadCache,
+    internal val remoteStorageClient: RemoteStorageClient,
 ) {
 
     val queueState
@@ -230,6 +235,10 @@ class DownloadManager(
         return provider.findChapterDir(chapterName, chapterScanlator, chapterUrl, mangaTitle, source) != null
     }
 
+    fun findRemoteChapter(source: Source, mangaTitle: String, chapter: Chapter): RemoteChapterRef? {
+        return remoteDownloadCache.findChapter(source, mangaTitle, chapter)
+    }
+
     /**
      * Returns the amount of downloaded chapters.
      */
@@ -279,6 +288,22 @@ class DownloadManager(
             chapterDirs.forEach { it.delete() }
             cache.removeChapters(filteredChapters, manga)
 
+            if (remoteDownloadCache.isEnabled()) {
+                val deletedRemote = mutableListOf<Chapter>()
+                for (chapter in filteredChapters) {
+                    val ref = remoteDownloadCache.findChapter(source, manga.title, chapter) ?: continue
+                    try {
+                        remoteStorageClient.deleteChapter(ref.sourceDir, ref.mangaDir, ref.chapterDir)
+                        deletedRemote += chapter
+                    } catch (e: Throwable) {
+                        logcat(LogPriority.ERROR, e) { "Failed to delete remote chapter ${ref.chapterDir}" }
+                    }
+                }
+                if (deletedRemote.isNotEmpty()) {
+                    remoteDownloadCache.removeChapters(deletedRemote, manga, source)
+                }
+            }
+
             // Delete manga directory if empty
             if (mangaDir?.listFiles()?.isEmpty() == true) {
                 deleteManga(manga, source, removeQueued = false)
@@ -300,6 +325,20 @@ class DownloadManager(
             }
             provider.findMangaDir(manga.title, source)?.delete()
             cache.removeManga(manga)
+
+            if (remoteDownloadCache.isEnabled() &&
+                remoteDownloadCache.getChaptersForManga(manga.title, manga.source).isNotEmpty()
+            ) {
+                try {
+                    remoteStorageClient.deleteManga(
+                        provider.getSourceDirName(source),
+                        provider.getMangaDirName(manga.title),
+                    )
+                    remoteDownloadCache.removeManga(manga, source)
+                } catch (e: Throwable) {
+                    logcat(LogPriority.ERROR, e) { "Failed to delete remote manga ${manga.title}" }
+                }
+            }
 
             // Delete source directory if empty
             val sourceDir = provider.findSourceDir(source)
@@ -365,8 +404,23 @@ class DownloadManager(
      */
     suspend fun renameManga(manga: Manga, newTitle: String) = withContext(Dispatchers.IO) {
         val source = sourceManager.getOrStub(manga.source)
-        val oldFolder = provider.findMangaDir(manga.title, source) ?: return@withContext
         val newName = provider.getMangaDirName(newTitle)
+
+        if (remoteDownloadCache.isEnabled() &&
+            remoteDownloadCache.getChaptersForManga(manga.title, manga.source).isNotEmpty()
+        ) {
+            val oldRemoteName = provider.getMangaDirName(manga.title)
+            if (oldRemoteName != newName) {
+                try {
+                    remoteStorageClient.renameManga(provider.getSourceDirName(source), oldRemoteName, newName)
+                    remoteDownloadCache.renameManga(manga, source, newTitle)
+                } catch (e: Throwable) {
+                    logcat(LogPriority.ERROR, e) { "Failed to rename remote manga $oldRemoteName -> $newName" }
+                }
+            }
+        }
+
+        val oldFolder = provider.findMangaDir(manga.title, source) ?: return@withContext
 
         if (oldFolder.name == newName) return@withContext
 
@@ -399,6 +453,36 @@ class DownloadManager(
      */
     suspend fun renameChapter(source: Source, manga: Manga, oldChapter: Chapter, newChapter: Chapter) =
         withContext(Dispatchers.IO) {
+            if (remoteDownloadCache.isEnabled()) {
+                val remoteRef = remoteDownloadCache.findChapter(source, manga.title, oldChapter)
+                if (remoteRef != null) {
+                    val newRemoteName = provider.getChapterDirName(
+                        newChapter.name,
+                        newChapter.scanlator,
+                        newChapter.url,
+                    )
+                    if (remoteRef.chapterDir != newRemoteName) {
+                        try {
+                            remoteStorageClient.renameChapter(
+                                remoteRef.sourceDir,
+                                remoteRef.mangaDir,
+                                remoteRef.chapterDir,
+                                newRemoteName,
+                            )
+                            remoteDownloadCache.removeChapters(listOf(oldChapter), manga, source)
+                            remoteDownloadCache.addChapter(
+                                remoteRef.sourceDir,
+                                remoteRef.mangaDir,
+                                newRemoteName,
+                                manga.source,
+                            )
+                        } catch (e: Throwable) {
+                            logcat(LogPriority.ERROR, e) { "Could not rename remote chapter ${remoteRef.chapterDir}" }
+                        }
+                    }
+                }
+            }
+
             val oldNames = provider.getValidChapterDirNames(oldChapter.name, oldChapter.scanlator, oldChapter.url)
             val mangaDir = provider.getMangaDir(manga.title, source).getOrElse { e ->
                 logcat(LogPriority.ERROR, e) {

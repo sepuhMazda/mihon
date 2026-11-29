@@ -10,6 +10,7 @@ import eu.kanade.presentation.more.settings.screen.SettingsDownloadScreen
 import eu.kanade.presentation.more.settings.screen.SettingsLibraryScreen
 import eu.kanade.presentation.more.settings.screen.SettingsMainScreen
 import eu.kanade.presentation.more.settings.screen.SettingsReaderScreen
+import eu.kanade.presentation.more.settings.screen.SettingsRemoteStorageScreen
 import eu.kanade.presentation.more.settings.screen.SettingsSearchScreen
 import eu.kanade.presentation.more.settings.screen.SettingsSecurityScreen
 import eu.kanade.presentation.more.settings.screen.SettingsTrackingScreen
@@ -193,6 +194,9 @@ fun EntryProviderScope<NavKey>.appEntries() {
     }
     entry<SettingsDataScreen> {
         SettingsDataScreen.Content()
+    }
+    entry<SettingsRemoteStorageScreen> {
+        SettingsRemoteStorageScreen.Content()
     }
     entry<SettingsDownloadScreen> {
         SettingsDownloadScreen.Content()

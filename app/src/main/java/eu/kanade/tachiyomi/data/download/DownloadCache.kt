@@ -8,6 +8,7 @@ import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import eu.kanade.tachiyomi.data.download.remote.RemoteDownloadCache
 import eu.kanade.tachiyomi.source.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,7 @@ class DownloadCache(
     private val provider: DownloadProvider,
     private val sourceManager: SourceManager,
     private val storageManager: StorageManager,
+    private val remoteDownloadCache: RemoteDownloadCache,
 ) {
 
     private val _changes: Channel<Unit> = Channel(Channel.UNLIMITED)
@@ -133,6 +135,10 @@ class DownloadCache(
         storageManager.changes
             .onEach { invalidateCache() }
             .launchIn(scope)
+
+        remoteDownloadCache.changes
+            .onEach { _changes.trySend(Unit) }
+            .launchIn(scope)
     }
 
     /**
@@ -145,15 +151,17 @@ class DownloadCache(
     fun getDownloadedChapterIds(chapters: List<Chapter>, mangaTitle: String, sourceId: Long): Set<Long> {
         renewCache()
 
+        val remoteIds = remoteDownloadCache.getDownloadedChapterIds(chapters, mangaTitle, sourceId)
         val mangaDir = rootDownloadsDir.sourceDirs[sourceId]?.mangaDirs?.get(provider.getMangaDirName(mangaTitle))
-        if (mangaDir == null || mangaDir.chapterDirs.isEmpty()) return emptySet()
+        if (mangaDir == null || mangaDir.chapterDirs.isEmpty()) return remoteIds
 
-        return chapters
+        val localIds = chapters
             .filter { chapter ->
                 provider.getValidChapterDirNames(chapter.name, chapter.scanlator, chapter.url)
                     .any { it in mangaDir.chapterDirs }
             }
             .mapTo(HashSet()) { it.id }
+        return if (remoteIds.isEmpty()) localIds else localIds + remoteIds
     }
 
     /**
@@ -173,6 +181,10 @@ class DownloadCache(
         sourceId: Long,
     ): Boolean {
         renewCache()
+
+        if (remoteDownloadCache.isChapterDownloaded(chapterName, chapterScanlator, chapterUrl, mangaTitle, sourceId)) {
+            return true
+        }
 
         val sourceDir = rootDownloadsDir.sourceDirs[sourceId]
         if (sourceDir != null) {
@@ -195,11 +207,19 @@ class DownloadCache(
         renewCache()
 
         // The disk index stores a folder shared by several ids once per id
-        return rootDownloadsDir.sourceDirs.values.distinctBy { it.dir?.uri }.sumOf { sourceDir ->
+        val localCount = rootDownloadsDir.sourceDirs.values.distinctBy { it.dir?.uri }.sumOf { sourceDir ->
             sourceDir.mangaDirs.values.sumOf { mangaDir ->
                 mangaDir.chapterDirs.size
             }
         }
+        val remoteCount = if (remoteDownloadCache.isEnabled()) {
+            remoteDownloadCache.getRawManifest().sources.values.sumOf { mangas ->
+                mangas.values.sumOf { it.size }
+            }
+        } else {
+            0
+        }
+        return localCount + remoteCount
     }
 
     /**
@@ -210,14 +230,16 @@ class DownloadCache(
     fun getDownloadCount(manga: Manga): Int {
         renewCache()
 
-        val sourceDir = rootDownloadsDir.sourceDirs[manga.source]
-        if (sourceDir != null) {
-            val mangaDir = sourceDir.mangaDirs[provider.getMangaDirName(manga.title)]
-            if (mangaDir != null) {
-                return mangaDir.chapterDirs.size
-            }
+        val localChapters = rootDownloadsDir.sourceDirs[manga.source]
+            ?.mangaDirs?.get(provider.getMangaDirName(manga.title))
+            ?.chapterDirs
+            .orEmpty()
+        val remoteChapters = remoteDownloadCache.getChaptersForManga(manga.title, manga.source)
+        return when {
+            remoteChapters.isEmpty() -> localChapters.size
+            localChapters.isEmpty() -> remoteChapters.size
+            else -> (localChapters.map { it.removeSuffix(".cbz") } + remoteChapters).toSet().size
         }
-        return 0
     }
 
     /**
@@ -229,15 +251,27 @@ class DownloadCache(
         renewCache()
 
         val sourceDirs = rootDownloadsDir.sourceDirs
+        val remoteEnabled = remoteDownloadCache.isEnabled()
         return manga.associate {
             val mangaDirs = sourceDirs[it.source]?.mangaDirs
-            // Building the directory name is the costly part, so it's skipped for sources without downloads
-            val mangaDir = if (mangaDirs.isNullOrEmpty()) {
-                null
+            val remoteByManga = if (remoteEnabled) {
+                remoteDownloadCache.getAllChaptersBySourceLower(it.source)
             } else {
-                mangaDirs[provider.getMangaDirName(it.title)]
+                emptyMap()
             }
-            it.id to (mangaDir?.chapterDirs?.size ?: 0)
+            if (mangaDirs.isNullOrEmpty() && remoteByManga.isEmpty()) {
+                it.id to 0
+            } else {
+                val mangaDirName = provider.getMangaDirName(it.title)
+                val localChapters = mangaDirs?.get(mangaDirName)?.chapterDirs.orEmpty()
+                val remoteChapters = remoteByManga[mangaDirName.lowercase()].orEmpty()
+                val count = when {
+                    remoteChapters.isEmpty() -> localChapters.size
+                    localChapters.isEmpty() -> remoteChapters.size
+                    else -> (localChapters.map { ch -> ch.removeSuffix(".cbz") } + remoteChapters).toSet().size
+                }
+                it.id to count
+            }
         }
     }
 
@@ -373,6 +407,7 @@ class DownloadCache(
         lastRenew = 0L
         renewalJob?.cancel()
         renewCache(deleteDiskCache = true)
+        remoteDownloadCache.refresh(force = true)
     }
 
     /**

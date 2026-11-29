@@ -97,12 +97,28 @@ data object SettingsDataScreen : SearchableSettings {
     @Composable
     override fun getPreferences(): List<Preference> {
         val context = LocalContext.current
+        val navigator = LocalNavigator.current
         val backupPreferences = remember { context.appGraph.backupPreferences }
         val storagePreferences = remember { context.appGraph.storagePreferences }
+        val remoteStoragePreferences = remember { context.appGraph.remoteStoragePreferences }
+        val remoteEnabled by remoteStoragePreferences.enabled.collectAsState()
 
         return listOf(
             getStorageLocationPref(storagePreferences = storagePreferences),
             Preference.PreferenceItem.InfoPreference(stringResource(MR.strings.pref_storage_location_info)),
+            Preference.PreferenceItem.TextPreference(
+                title = stringResource(MR.strings.pref_remote_storage),
+                subtitle = if (remoteEnabled) {
+                    remoteStoragePreferences.primaryUrl.get().ifBlank {
+                        remoteStoragePreferences.fallbackUrl.get().ifBlank {
+                            stringResource(MR.strings.pref_remote_storage_summary)
+                        }
+                    }
+                } else {
+                    stringResource(MR.strings.pref_remote_storage_summary)
+                },
+                onClick = { navigator.push(SettingsRemoteStorageScreen) },
+            ),
 
             getBackupAndRestoreGroup(backupPreferences = backupPreferences),
             getDataGroup(),

@@ -1093,4 +1093,28 @@
     <string name="donationCampaign.paragraph3">Regardless, Mihon will continue to be maintained by me and the volunteers, and it will stay open source.</string>
     <string name="donationCampaign.contactPlatform">Discord</string>
     <string name="donationCampaign.dismiss">Dismiss</string>
+
+    <string name="pref_remote_storage">Remote NAS storage</string>
+    <string name="pref_remote_storage_summary">Store downloaded chapters on your NAS server</string>
+    <string name="pref_remote_storage_enabled">Enable remote NAS storage</string>
+    <string name="pref_remote_storage_enabled_summary">Upload new downloads to the NAS server and stream them when reading</string>
+    <string name="pref_remote_storage_primary_url">Primary server URL (LAN)</string>
+    <string name="pref_remote_storage_fallback_url">Fallback server URL (Tailscale / VPN)</string>
+    <string name="pref_remote_storage_api_token">API token</string>
+    <string name="pref_remote_storage_token_not_set">Not set</string>
+    <string name="pref_remote_storage_token_set">Configured</string>
+    <string name="pref_remote_storage_test_connection">Test connection</string>
+    <string name="pref_remote_storage_test_connection_summary">Check server reachability and NAS storage status</string>
+    <string name="pref_remote_storage_reindex">Sync &amp; reindex NAS</string>
+    <string name="pref_remote_storage_reindex_summary">Rebuild chapter index from NAS files and refresh app cache</string>
+    <string name="pref_remote_storage_sync_group">Library &amp; extension repo sync</string>
+    <string name="pref_remote_storage_sync_merge">Sync library now (Merge)</string>
+    <string name="pref_remote_storage_sync_merge_summary">Merge NAS library, bookmarks, progress, and extension repos with this device</string>
+    <string name="pref_remote_storage_sync_pull">Pull library from NAS</string>
+    <string name="pref_remote_storage_sync_pull_summary">Download and merge library, bookmarks, progress, and extension repos from NAS</string>
+    <string name="pref_remote_storage_sync_push">Push library to NAS</string>
+    <string name="pref_remote_storage_sync_push_summary">Upload this device's library, bookmarks, progress, and extension repos to NAS</string>
+    <string name="pref_remote_storage_server_fetch">Server-side download (Jetson)</string>
+    <string name="pref_remote_storage_server_fetch_summary">Let the Jetson Nano download images directly to NAS and fall back to this device if blocked</string>
+    <string name="pref_remote_storage_info">Jihon tries the Primary URL first (fast LAN) and automatically switches to the Fallback URL (e.g. Tailscale) when away from home. Chapters already saved locally on the device remain readable offline.</string>
 </resources>

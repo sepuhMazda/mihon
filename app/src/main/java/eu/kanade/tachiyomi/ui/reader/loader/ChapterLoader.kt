@@ -91,6 +91,11 @@ class ChapterLoader(
             manga.title,
             source,
         )
+        val remoteChapter = if (!isDownloaded) {
+            downloadManager.findRemoteChapter(source, manga.title, dbChapter)
+        } else {
+            null
+        }
         return when {
             isDownloaded -> DownloadPageLoader(
                 context,
@@ -99,6 +104,11 @@ class ChapterLoader(
                 source,
                 downloadManager,
                 downloadProvider,
+            )
+            remoteChapter != null -> RemoteDownloadPageLoader(
+                remoteChapter,
+                downloadManager.remoteStorageClient,
+                chapterCache,
             )
             source is LocalSource -> source.getFormat(chapter.chapter.toSChapter()).let { format ->
                 when (format) {

@@ -22,6 +22,9 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadWorker
+import eu.kanade.tachiyomi.data.download.remote.RemoteDownloadCache
+import eu.kanade.tachiyomi.data.download.remote.RemoteLibrarySyncManager
+import eu.kanade.tachiyomi.data.download.remote.RemoteStorageClient
 import eu.kanade.tachiyomi.data.library.LibraryUpdateWorker
 import eu.kanade.tachiyomi.data.library.MetadataUpdateWorker
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
@@ -53,6 +56,7 @@ import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.domain.manga.interactor.ResetViewerFlags
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.RemoteStoragePreferences
 import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.domain.track.interactor.UpsertTrack
 
@@ -88,6 +92,7 @@ interface AppGraph : ViewModelGraph {
     val trackPreferences: TrackPreferences
     val backupPreferences: BackupPreferences
     val storagePreferences: StoragePreferences
+    val remoteStoragePreferences: RemoteStoragePreferences
     val privacyPreferences: PrivacyPreferences
     val securityPreferences: SecurityPreferences
     val downloadPreferences: DownloadPreferences
@@ -107,6 +112,9 @@ interface AppGraph : ViewModelGraph {
     val chapterCache: ChapterCache
     val coverCache: CoverCache
     val downloadCache: DownloadCache
+    val remoteDownloadCache: RemoteDownloadCache
+    val remoteStorageClient: RemoteStorageClient
+    val remoteLibrarySyncManager: RemoteLibrarySyncManager
 
     val json: Json
     val protoBuf: ProtoBuf
