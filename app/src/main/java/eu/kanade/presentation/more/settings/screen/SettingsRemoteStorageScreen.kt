@@ -12,10 +12,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.data.download.remote.RemoteSyncMetaResponse
+import eu.kanade.tachiyomi.data.download.remote.RemoteTranslateStatusResponse
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import mihon.app.di.appGraph
+import tachiyomi.domain.storage.service.TranslationPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -37,13 +39,25 @@ data object SettingsRemoteStorageScreen : SearchableSettings {
         val client = remember { context.appGraph.remoteStorageClient }
         val remoteCache = remember { context.appGraph.remoteDownloadCache }
         val syncManager = remember { context.appGraph.remoteLibrarySyncManager }
+        val translationPreferences = remember { context.appGraph.translationPreferences }
+        val translationRepository = remember { context.appGraph.translationRepository }
 
         val token by preferences.apiToken.collectAsState()
         val enabled by preferences.enabled.collectAsState()
         var healthSubtitle by remember { mutableStateOf<String?>(null) }
         var reindexSubtitle by remember { mutableStateOf<String?>(null) }
         var syncStatusSubtitle by remember { mutableStateOf<String?>(null) }
+        var translateStatusSubtitle by remember { mutableStateOf<String?>(null) }
         var isSyncing by remember { mutableStateOf(false) }
+
+        fun formatTranslateStatus(st: RemoteTranslateStatusResponse): String {
+            return if (st.enabled) {
+                val visionPart = st.visionModel.takeIf { it.isNotBlank() }?.let { " / $it" }.orEmpty()
+                "Ready • ${st.textModel}$visionPart • ${st.cachedPages} pages cached"
+            } else {
+                "Waiting for LLM_API_KEY & LLM_TEXT_MODEL on Jetson (${st.cachedPages} cached)"
+            }
+        }
 
         fun formatSyncMeta(meta: RemoteSyncMetaResponse): String {
             if (!meta.exists) return "No library snapshot on NAS yet"
@@ -58,6 +72,9 @@ data object SettingsRemoteStorageScreen : SearchableSettings {
             if (preferences.isConfiguredAndEnabled()) {
                 syncManager.getRemoteMeta().onSuccess { meta ->
                     syncStatusSubtitle = formatSyncMeta(meta)
+                }
+                client.getTranslateStatus().onSuccess { st ->
+                    translateStatusSubtitle = formatTranslateStatus(st)
                 }
             }
         }
@@ -235,6 +252,68 @@ data object SettingsRemoteStorageScreen : SearchableSettings {
                                         }
                                     isSyncing = false
                                 }
+                            }
+                        },
+                    ),
+                ),
+            ),
+            Preference.PreferenceGroup(
+                title = stringResource(MR.strings.pref_translate_group),
+                preferenceItems = listOf(
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.pref_translate_status),
+                        subtitle = translateStatusSubtitle ?: stringResource(MR.strings.pref_translate_status_summary),
+                        onClick = {
+                            translateStatusSubtitle = "Checking..."
+                            scope.launch {
+                                client.getTranslateStatus()
+                                    .onSuccess { st ->
+                                        val msg = formatTranslateStatus(st)
+                                        translateStatusSubtitle = msg
+                                        context.toast(msg)
+                                    }
+                                    .onFailure { e ->
+                                        val msg = "Status check failed: ${e.message}"
+                                        translateStatusSubtitle = msg
+                                        context.toast(msg)
+                                    }
+                            }
+                        },
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = translationPreferences.targetLang,
+                        entries = mapOf(
+                            TranslationPreferences.LANG_INDONESIAN to "Indonesian (Bahasa Indonesia)",
+                            TranslationPreferences.LANG_ENGLISH to "English",
+                        ),
+                        title = stringResource(MR.strings.pref_translate_target_lang),
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = translationPreferences.sourceScript,
+                        entries = mapOf(
+                            TranslationPreferences.SCRIPT_AUTO to "Auto (JP / ZH / KO / Latin)",
+                            TranslationPreferences.SCRIPT_JAPANESE to "Japanese",
+                            TranslationPreferences.SCRIPT_CHINESE to "Chinese",
+                            TranslationPreferences.SCRIPT_KOREAN to "Korean",
+                            TranslationPreferences.SCRIPT_LATIN to "Latin (English / Spanish / Indonesian)",
+                        ),
+                        title = stringResource(MR.strings.pref_translate_source_script),
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = translationPreferences.engineMode,
+                        entries = mapOf(
+                            TranslationPreferences.MODE_OCR_TEXT to "On-device OCR + 9Router Text (NSFW-safe)",
+                            TranslationPreferences.MODE_VISION_FALLBACK to "9Router Vision + OCR Auto-Fallback",
+                        ),
+                        title = stringResource(MR.strings.pref_translate_engine_mode),
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.pref_translate_clear_render_cache),
+                        subtitle = stringResource(MR.strings.pref_translate_clear_render_cache_summary),
+                        onClick = {
+                            scope.launch {
+                                translationRepository.clearLocalRenderedCache()
+                                context.toast("Cleared rendered translation cache")
                             }
                         },
                     ),

@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
+import mihon.app.di.appGraph
 import mihon.core.navigation.BrowseSourceRoute
 import mihon.core.navigation.CategoryRoute
 import mihon.core.navigation.GlobalSearchRoute
@@ -168,6 +169,11 @@ fun MangaScreen(
         onMultiMarkAsReadClicked = viewModel::markChaptersRead,
         onMarkPreviousAsReadClicked = viewModel::markPreviousChapterRead,
         onMultiDeleteClicked = viewModel::showDeleteChapterDialog,
+        onMultiTranslateClicked = { chapters ->
+            context.appGraph.chapterTranslationManager.translateChapters(successState.manga, chapters)
+            viewModel.toggleAllSelection(false)
+            context.toast("Translating ${chapters.size} chapter(s) in background...")
+        },
         onChapterSwipe = viewModel::chapterSwipe,
         onChapterSelected = viewModel::toggleSelection,
         onAllChapterSelected = viewModel::toggleAllSelection,

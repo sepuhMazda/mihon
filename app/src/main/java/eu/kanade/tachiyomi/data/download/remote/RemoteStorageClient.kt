@@ -329,6 +329,100 @@ class RemoteStorageClient(
             }
         }
 
+    suspend fun getTranslateStatus(): Result<RemoteTranslateStatusResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val req = requestBuilder(baseUrl, "/api/v1/translate/status").get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Translate status HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemoteTranslateStatusResponse>(respBody)
+                }
+            }
+        }
+    }
+
+    suspend fun getCachedTranslation(pageHash: String, targetLang: String): RemotePageTranslation? =
+        withContext(Dispatchers.IO) {
+            executeWithFailover { baseUrl, httpClient ->
+                val url = buildUrl(
+                    baseUrl = baseUrl,
+                    path = "/api/v1/translate/page",
+                    params = mapOf("hash" to pageHash, "lang" to targetLang),
+                )
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer ${requireToken()}")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 404) return@executeWithFailover null
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Get translation HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemotePageTranslation>(respBody)
+                }
+            }
+        }
+
+    suspend fun deleteCachedTranslation(pageHash: String, targetLang: String) = withContext(Dispatchers.IO) {
+        executeWithFailover { baseUrl, httpClient ->
+            val url = buildUrl(
+                baseUrl = baseUrl,
+                path = "/api/v1/translate/page",
+                params = mapOf("hash" to pageHash, "lang" to targetLang),
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${requireToken()}")
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 404) {
+                    throw IOException("Delete translation HTTP ${resp.code}: ${resp.body.string()}")
+                }
+            }
+        }
+    }
+
+    suspend fun translateBlocks(payload: RemoteTranslateBlocksRequest): RemotePageTranslation =
+        withContext(Dispatchers.IO) {
+            executeWithFailover { baseUrl, httpClient ->
+                val body = json.encodeToString(RemoteTranslateBlocksRequest.serializer(), payload)
+                    .toRequestBody(JSON_MEDIA_TYPE)
+                val req = requestBuilder(baseUrl, "/api/v1/translate/blocks").post(body).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Translate blocks HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemotePageTranslation>(respBody)
+                }
+            }
+        }
+
+    suspend fun translateVision(payload: RemoteTranslateVisionRequest): RemoteVisionResult =
+        withContext(Dispatchers.IO) {
+            executeWithFailover { baseUrl, httpClient ->
+                val body = json.encodeToString(RemoteTranslateVisionRequest.serializer(), payload)
+                    .toRequestBody(JSON_MEDIA_TYPE)
+                val req = requestBuilder(baseUrl, "/api/v1/translate/vision").post(body).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (resp.code == 422) {
+                        return@executeWithFailover RemoteVisionResult.NeedsOcrFallback(respBody)
+                    }
+                    if (!resp.isSuccessful) {
+                        throw IOException("Translate vision HTTP ${resp.code}: $respBody")
+                    }
+                    RemoteVisionResult.Success(json.decodeFromString<RemotePageTranslation>(respBody))
+                }
+            }
+        }
+
     private fun postRename(payload: RemoteRenameRequest) {
         executeWithFailover { baseUrl, httpClient ->
             val body = json.encodeToString(RemoteRenameRequest.serializer(), payload)

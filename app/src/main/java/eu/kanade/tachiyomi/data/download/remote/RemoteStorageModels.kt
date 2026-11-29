@@ -120,3 +120,74 @@ data class RemoteSyncMetaResponse(
     @SerialName("updated_at")
     val updatedAt: Long = 0L,
 )
+
+@Serializable
+data class RemoteTranslateStatusResponse(
+    val enabled: Boolean = false,
+    @SerialName("base_url")
+    val baseUrl: String = "",
+    @SerialName("text_model")
+    val textModel: String = "",
+    @SerialName("vision_model")
+    val visionModel: String = "",
+    @SerialName("cached_pages")
+    val cachedPages: Int = 0,
+)
+
+@Serializable
+data class RemoteTranslationBlock(
+    val box: List<Double>,
+    val original: String = "",
+    val translated: String = "",
+    @SerialName("bg_color")
+    val bgColor: String = "#FFFFFF",
+    @SerialName("text_color")
+    val textColor: String = "#111111",
+)
+
+@Serializable
+data class RemotePageTranslation(
+    @SerialName("page_hash")
+    val pageHash: String,
+    @SerialName("target_lang")
+    val targetLang: String,
+    @SerialName("source_lang")
+    val sourceLang: String = "auto",
+    val engine: String = "",
+    val blocks: List<RemoteTranslationBlock> = emptyList(),
+    @SerialName("updated_at")
+    val updatedAt: Long = 0L,
+    val cached: Boolean = false,
+)
+
+@Serializable
+data class RemoteTranslateBlocksRequest(
+    @SerialName("page_hash")
+    val pageHash: String,
+    @SerialName("target_lang")
+    val targetLang: String,
+    @SerialName("source_lang")
+    val sourceLang: String = "auto",
+    val force: Boolean = false,
+    val blocks: List<RemoteTranslationBlock>,
+)
+
+@Serializable
+data class RemoteTranslateVisionRequest(
+    @SerialName("page_hash")
+    val pageHash: String,
+    @SerialName("target_lang")
+    val targetLang: String,
+    @SerialName("source_lang")
+    val sourceLang: String = "auto",
+    val force: Boolean = false,
+    @SerialName("image_base64")
+    val imageBase64: String,
+    @SerialName("mime_type")
+    val mimeType: String = "image/jpeg",
+)
+
+sealed interface RemoteVisionResult {
+    data class Success(val translation: RemotePageTranslation) : RemoteVisionResult
+    data class NeedsOcrFallback(val reason: String) : RemoteVisionResult
+}

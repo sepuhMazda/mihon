@@ -29,6 +29,8 @@ import eu.kanade.tachiyomi.data.library.LibraryUpdateWorker
 import eu.kanade.tachiyomi.data.library.MetadataUpdateWorker
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.track.TrackerManager
+import eu.kanade.tachiyomi.data.translation.ChapterTranslationManager
+import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.data.updater.AppUpdateChecker
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import eu.kanade.tachiyomi.extension.util.ExtensionInstallActivity
@@ -58,6 +60,7 @@ import tachiyomi.domain.manga.interactor.ResetViewerFlags
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.storage.service.RemoteStoragePreferences
 import tachiyomi.domain.storage.service.StoragePreferences
+import tachiyomi.domain.storage.service.TranslationPreferences
 import tachiyomi.domain.track.interactor.UpsertTrack
 
 @DependencyGraph(
@@ -93,6 +96,7 @@ interface AppGraph : ViewModelGraph {
     val backupPreferences: BackupPreferences
     val storagePreferences: StoragePreferences
     val remoteStoragePreferences: RemoteStoragePreferences
+    val translationPreferences: TranslationPreferences
     val privacyPreferences: PrivacyPreferences
     val securityPreferences: SecurityPreferences
     val downloadPreferences: DownloadPreferences
@@ -115,6 +119,8 @@ interface AppGraph : ViewModelGraph {
     val remoteDownloadCache: RemoteDownloadCache
     val remoteStorageClient: RemoteStorageClient
     val remoteLibrarySyncManager: RemoteLibrarySyncManager
+    val translationRepository: TranslationRepository
+    val chapterTranslationManager: ChapterTranslationManager
 
     val json: Json
     val protoBuf: ProtoBuf

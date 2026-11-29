@@ -32,6 +32,7 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
+import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -91,6 +92,7 @@ import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.TranslationPreferences
 import tachiyomi.source.local.image.LocalCoverManager
 import tachiyomi.source.local.isLocal
 import kotlin.time.Clock
@@ -127,6 +129,8 @@ class ReaderViewModel(
     private val coverCache: CoverCache,
     private val chapterCache: ChapterCache,
     private val downloadCache: DownloadCache,
+    val translationPreferences: TranslationPreferences,
+    private val translationRepository: TranslationRepository,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -360,6 +364,8 @@ class ReaderViewModel(
                     ::canLoadAhead,
                     manga,
                     source,
+                    translationPreferences,
+                    translationRepository,
                 )
 
                 chapterList = loadChapterList()
@@ -891,6 +897,29 @@ class ReaderViewModel(
         } else {
             readerPreferences.cropBordersWebtoon.toggle()
         }
+    }
+
+    fun toggleTranslation(): Boolean {
+        val enabled = translationPreferences.enabled.toggle()
+        val loader = loader ?: return enabled
+        val curr = state.value.currentChapter ?: return enabled
+        val currentPageIdx = (state.value.currentPage - 1).coerceAtLeast(0)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val pos = chapterList.indexOfFirst { it.chapter.id == curr.chapter.id }
+            if (pos < 0) return@launch
+            val freshChapter = ReaderChapter(curr.chapter).apply {
+                requestedPage = currentPageIdx
+            }
+            chapterList = chapterList.toMutableList().apply { set(pos, freshChapter) }
+            try {
+                loadChapter(loader, freshChapter)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                logcat(LogPriority.ERROR, e) { "Failed to reload chapter after toggling translation" }
+            }
+        }
+        return enabled
     }
 
     /**

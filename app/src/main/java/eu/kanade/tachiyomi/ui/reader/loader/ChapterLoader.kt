@@ -4,6 +4,7 @@ import android.content.Context
 import eu.kanade.domain.chapter.model.toSChapter
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
@@ -17,6 +18,7 @@ import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.model.StubSource
+import tachiyomi.domain.storage.service.TranslationPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.io.Format
@@ -33,6 +35,8 @@ class ChapterLoader(
     private val canLoadAhead: () -> Boolean,
     private val manga: Manga,
     private val source: Source,
+    private val translationPreferences: TranslationPreferences,
+    private val translationRepository: TranslationRepository,
 ) {
 
     /**
@@ -96,7 +100,7 @@ class ChapterLoader(
         } else {
             null
         }
-        return when {
+        val baseLoader = when {
             isDownloaded -> DownloadPageLoader(
                 context,
                 chapter,
@@ -120,6 +124,11 @@ class ChapterLoader(
             source is HttpSource -> HttpPageLoader(chapter, source, chapterCache, appScope, canLoadAhead)
             source is StubSource -> error(context.stringResource(MR.strings.source_not_installed, source.toString()))
             else -> error(context.stringResource(MR.strings.loader_not_implemented_error))
+        }
+        return if (translationPreferences.enabled.get()) {
+            TranslatingPageLoader(baseLoader, translationRepository)
+        } else {
+            baseLoader
         }
     }
 }

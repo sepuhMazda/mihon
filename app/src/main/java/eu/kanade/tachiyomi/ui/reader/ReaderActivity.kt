@@ -548,6 +548,7 @@ class ReaderActivity : BaseActivity() {
         val cropBorderWebtoon by readerPreferences.cropBordersWebtoon.collectAsState()
         val isPagerType = ReadingMode.isPagerType(viewModel.getMangaReadingMode())
         val cropEnabled = if (isPagerType) cropBorderPaged else cropBorderWebtoon
+        val translateEnabled by viewModel.translationPreferences.enabled.collectAsState()
 
         val verticalNavigatorModes by readerPreferences.verticalNavigator.collectAsState()
         val verticalNavigator = verticalNavigatorModes.contains(readingMode)
@@ -608,6 +609,14 @@ class ReaderActivity : BaseActivity() {
                 val enabled = viewModel.toggleCropBorders()
                 menuToggleToast?.cancel()
                 menuToggleToast = toast(if (enabled) MR.strings.on else MR.strings.off)
+            },
+            translateEnabled = translateEnabled,
+            onClickTranslate = {
+                val enabled = viewModel.toggleTranslation()
+                menuToggleToast?.cancel()
+                menuToggleToast = toast(
+                    if (enabled) MR.strings.reader_translate_on else MR.strings.reader_translate_off,
+                )
             },
             onClickSettings = viewModel::openSettingsDialog,
         )

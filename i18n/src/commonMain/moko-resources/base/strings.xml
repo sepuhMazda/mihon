@@ -1116,5 +1116,16 @@
     <string name="pref_remote_storage_sync_push_summary">Upload this device's library, bookmarks, progress, and extension repos to NAS</string>
     <string name="pref_remote_storage_server_fetch">Server-side download (Jetson)</string>
     <string name="pref_remote_storage_server_fetch_summary">Let the Jetson Nano download images directly to NAS and fall back to this device if blocked</string>
+    <string name="pref_translate_group">Auto-translate (Jetson / 9Router)</string>
+    <string name="pref_translate_status">Translator server status</string>
+    <string name="pref_translate_status_summary">Configured server-side on Jetson Nano (9Router)</string>
+    <string name="pref_translate_target_lang">Target language</string>
+    <string name="pref_translate_source_script">Source OCR script</string>
+    <string name="pref_translate_engine_mode">Translation engine mode</string>
+    <string name="pref_translate_clear_render_cache">Clear rendered page cache</string>
+    <string name="pref_translate_clear_render_cache_summary">Re-render cached pages locally without re-translating</string>
+    <string name="action_translate">Translate</string>
+    <string name="reader_translate_on">Auto-translate ON</string>
+    <string name="reader_translate_off">Auto-translate OFF</string>
     <string name="pref_remote_storage_info">Jihon tries the Primary URL first (fast LAN) and automatically switches to the Fallback URL (e.g. Tailscale) when away from home. Chapters already saved locally on the device remain readable offline.</string>
 </resources>
