@@ -338,6 +338,8 @@ func (s *Service) callVisionLLM(ctx context.Context, sourceLang, targetLang, ima
 }
 
 func (s *Service) doChatCompletion(ctx context.Context, payload map[string]any) (string, string, error) {
+	// 9Router defaults to SSE streaming when "stream" is omitted.
+	payload["stream"] = false
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return "", "", err
@@ -364,6 +366,11 @@ func (s *Service) doChatCompletion(ctx context.Context, payload map[string]any) 
 		return "", "", fmt.Errorf("9router HTTP %d: %s", resp.StatusCode, truncate(string(respBytes), 300))
 	}
 
+	trimmed := bytes.TrimSpace(respBytes)
+	if bytes.HasPrefix(trimmed, []byte("data:")) || strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		return parseSSEChatCompletion(trimmed)
+	}
+
 	var envelope struct {
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
@@ -372,13 +379,49 @@ func (s *Service) doChatCompletion(ctx context.Context, payload map[string]any) 
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.Unmarshal(respBytes, &envelope); err != nil {
+	if err := json.Unmarshal(trimmed, &envelope); err != nil {
 		return "", "", fmt.Errorf("decode 9router response: %w", err)
 	}
 	if len(envelope.Choices) == 0 {
 		return "", "", fmt.Errorf("9router returned empty choices")
 	}
 	return envelope.Choices[0].Message.Content, envelope.Choices[0].FinishReason, nil
+}
+
+func parseSSEChatCompletion(raw []byte) (string, string, error) {
+	var content strings.Builder
+	var finishReason string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue
+		}
+		if len(chunk.Choices) > 0 {
+			content.WriteString(chunk.Choices[0].Delta.Content)
+			if chunk.Choices[0].FinishReason != "" {
+				finishReason = chunk.Choices[0].FinishReason
+			}
+		}
+	}
+	if content.Len() == 0 {
+		return "", finishReason, fmt.Errorf("decode 9router SSE response: empty content")
+	}
+	return content.String(), finishReason, nil
 }
 
 func stripJSONFences(s string) string {
