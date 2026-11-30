@@ -38,6 +38,20 @@ type PageTranslation struct {
 	Cached     bool    `json:"cached,omitempty"`
 }
 
+type ChapterRecord struct {
+	SourceDir  string `json:"source"`
+	MangaDir   string `json:"manga"`
+	ChapterDir string `json:"chapter"`
+	TargetLang string `json:"target_lang"`
+	PagesDone  int    `json:"pages_done"`
+	TotalPages int    `json:"total_pages"`
+	UpdatedAt  int64  `json:"updated_at"`
+}
+
+type TranslatedChaptersManifest struct {
+	Languages map[string]map[string]map[string][]string `json:"languages"`
+}
+
 type Store struct {
 	db         *sql.DB
 	dbPath     string
@@ -82,6 +96,18 @@ func OpenStore(dbPath, backupWorkDir string, nasStore storage.Store) (*Store, er
 		PRIMARY KEY (page_hash, target_lang)
 	);
 	CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at);
+
+	CREATE TABLE IF NOT EXISTS translated_chapters (
+		source_dir  TEXT NOT NULL,
+		manga_dir   TEXT NOT NULL,
+		chapter_dir TEXT NOT NULL,
+		target_lang TEXT NOT NULL,
+		pages_done  INTEGER NOT NULL DEFAULT 0,
+		total_pages INTEGER NOT NULL DEFAULT 0,
+		updated_at  INTEGER NOT NULL,
+		PRIMARY KEY (source_dir, manga_dir, chapter_dir, target_lang)
+	);
+	CREATE INDEX IF NOT EXISTS idx_translated_chapters_lang ON translated_chapters(target_lang, source_dir, manga_dir);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
@@ -179,6 +205,56 @@ func (s *Store) Count(ctx context.Context) (int, error) {
 	var total int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM translations`).Scan(&total)
 	return total, err
+}
+
+func (s *Store) PutChapterRecord(ctx context.Context, rec ChapterRecord) error {
+	now := rec.UpdatedAt
+	if now == 0 {
+		now = time.Now().Unix()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO translated_chapters(source_dir, manga_dir, chapter_dir, target_lang, pages_done, total_pages, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(source_dir, manga_dir, chapter_dir, target_lang) DO UPDATE SET
+			pages_done  = MAX(translated_chapters.pages_done, excluded.pages_done),
+			total_pages = MAX(translated_chapters.total_pages, excluded.total_pages),
+			updated_at  = excluded.updated_at
+	`, rec.SourceDir, rec.MangaDir, storage.NormalizeChapterBase(rec.ChapterDir), strings.ToLower(rec.TargetLang), rec.PagesDone, rec.TotalPages, now)
+	if err != nil {
+		return err
+	}
+	s.scheduleBackupToNAS()
+	return nil
+}
+
+func (s *Store) ChapterManifest(ctx context.Context) (TranslatedChaptersManifest, error) {
+	manifest := TranslatedChaptersManifest{
+		Languages: make(map[string]map[string]map[string][]string),
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT target_lang, source_dir, manga_dir, chapter_dir
+		FROM translated_chapters
+		ORDER BY target_lang, source_dir, manga_dir, chapter_dir
+	`)
+	if err != nil {
+		return manifest, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var lang, src, manga, ch string
+		if err := rows.Scan(&lang, &src, &manga, &ch); err != nil {
+			return manifest, err
+		}
+		if manifest.Languages[lang] == nil {
+			manifest.Languages[lang] = make(map[string]map[string][]string)
+		}
+		if manifest.Languages[lang][src] == nil {
+			manifest.Languages[lang][src] = make(map[string][]string)
+		}
+		manifest.Languages[lang][src][manga] = append(manifest.Languages[lang][src][manga], ch)
+	}
+	return manifest, rows.Err()
 }
 
 func (s *Store) scheduleBackupToNAS() {

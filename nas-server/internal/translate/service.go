@@ -79,6 +79,42 @@ func (s *Service) DeleteCached(ctx context.Context, pageHash, targetLang string)
 	return s.store.Delete(ctx, pageHash, targetLang)
 }
 
+func (s *Service) SaveManualPage(ctx context.Context, tr PageTranslation) (*PageTranslation, error) {
+	hash := strings.ToLower(strings.TrimSpace(tr.PageHash))
+	if hash == "" {
+		return nil, fmt.Errorf("page_hash is required")
+	}
+	targetLang := normalizeLang(tr.TargetLang)
+	sourceLang := strings.TrimSpace(tr.SourceLang)
+	if sourceLang == "" {
+		sourceLang = "auto"
+	}
+	saved := PageTranslation{
+		PageHash:   hash,
+		TargetLang: targetLang,
+		SourceLang: sourceLang,
+		Engine:     "manual_edit",
+		Blocks:     tr.Blocks,
+		UpdatedAt:  time.Now().Unix(),
+	}
+	if saved.Blocks == nil {
+		saved.Blocks = []Block{}
+	}
+	if err := s.store.Put(ctx, saved); err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}
+
+func (s *Service) MarkChapterTranslated(ctx context.Context, rec ChapterRecord) error {
+	rec.TargetLang = normalizeLang(rec.TargetLang)
+	return s.store.PutChapterRecord(ctx, rec)
+}
+
+func (s *Service) ChapterManifest(ctx context.Context) (TranslatedChaptersManifest, error) {
+	return s.store.ChapterManifest(ctx)
+}
+
 type TranslateBlocksRequest struct {
 	PageHash   string  `json:"page_hash"`
 	TargetLang string  `json:"target_lang"`

@@ -557,4 +557,60 @@ func TestTranslationCachingAndFallback(t *testing.T) {
 	if !tr2.Cached || tr2.Blocks[1].Translated != "Ayo berangkat!" || llmCalls != 1 {
 		t.Fatalf("expected cached hit with llmCalls=1, got llmCalls=%d tr=%#v", llmCalls, tr2)
 	}
+
+	// 4. Manual edit persists via PUT /api/v1/translate/page
+	editBody, _ := json.Marshal(translate.PageTranslation{
+		PageHash:   "deadbeef",
+		TargetLang: "id",
+		SourceLang: "ja",
+		Blocks: []translate.Block{
+			{Box: [4]float64{0.1, 0.1, 0.4, 0.2}, Original: "おはよう！", Translated: "Pagi!", BgColor: "#FFFFFF"},
+		},
+	})
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/v1/translate/page", bytes.NewReader(editBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trEdit translate.PageTranslation
+	_ = json.NewDecoder(resp.Body).Decode(&trEdit)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || trEdit.Engine != "manual_edit" || trEdit.Blocks[0].Translated != "Pagi!" {
+		t.Fatalf("unexpected manual edit response: status=%d tr=%#v", resp.StatusCode, trEdit)
+	}
+
+	// 5. Mark chapter translated & read chapter manifest
+	chBody, _ := json.Marshal(translate.ChapterRecord{
+		SourceDir:  "Hitomi (EN)",
+		MangaDir:   "Test Manga",
+		ChapterDir: "Chapter 1",
+		TargetLang: "id",
+		PagesDone:  20,
+		TotalPages: 20,
+	})
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/v1/translate/chapter", bytes.NewReader(chBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 marking chapter translated, got %d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/api/v1/translate/manifest", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chManifest translate.TranslatedChaptersManifest
+	_ = json.NewDecoder(resp.Body).Decode(&chManifest)
+	_ = resp.Body.Close()
+	gotCh := chManifest.Languages["id"]["Hitomi (EN)"]["Test Manga"]
+	if len(gotCh) != 1 || gotCh[0] != "Chapter 1" {
+		t.Fatalf("unexpected translated chapter manifest: %#v", chManifest)
+	}
 }

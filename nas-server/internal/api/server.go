@@ -23,7 +23,7 @@ import (
 	"mihon-nas-server/internal/translate"
 )
 
-const ServerVersion = "1.4.0"
+const ServerVersion = "1.5.0"
 
 type Server struct {
 	apiToken       string
@@ -77,6 +77,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/translate/page", s.withAuth(s.handleTranslatePage))
 	s.mux.HandleFunc("/api/v1/translate/blocks", s.withAuth(s.handleTranslateBlocks))
 	s.mux.HandleFunc("/api/v1/translate/vision", s.withAuth(s.handleTranslateVision))
+	s.mux.HandleFunc("/api/v1/translate/manifest", s.withAuth(s.handleTranslateManifest))
+	s.mux.HandleFunc("/api/v1/translate/chapter", s.withAuth(s.handleTranslateChapter))
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -573,15 +575,14 @@ func (s *Server) handleTranslatePage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "translation store unavailable")
 		return
 	}
-	pageHash := strings.TrimSpace(r.URL.Query().Get("hash"))
-	targetLang := strings.TrimSpace(r.URL.Query().Get("lang"))
-	if pageHash == "" || targetLang == "" {
-		writeError(w, http.StatusBadRequest, "hash and lang query parameters are required")
-		return
-	}
-
 	switch r.Method {
 	case http.MethodGet:
+		pageHash := strings.TrimSpace(r.URL.Query().Get("hash"))
+		targetLang := strings.TrimSpace(r.URL.Query().Get("lang"))
+		if pageHash == "" || targetLang == "" {
+			writeError(w, http.StatusBadRequest, "hash and lang query parameters are required")
+			return
+		}
 		tr, ok, err := s.translator.GetCached(r.Context(), pageHash, targetLang)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -592,7 +593,33 @@ func (s *Server) handleTranslatePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, tr)
+	case http.MethodPut:
+		var req translate.PageTranslation
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json payload")
+			return
+		}
+		if req.PageHash == "" {
+			req.PageHash = strings.TrimSpace(r.URL.Query().Get("hash"))
+		}
+		if req.TargetLang == "" {
+			req.TargetLang = strings.TrimSpace(r.URL.Query().Get("lang"))
+		}
+		saved, err := s.translator.SaveManualPage(r.Context(), req)
+		if err != nil {
+			log.Printf("translate PUT page failed hash=%s: %v", req.PageHash, err)
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		log.Printf("translate PUT manual edit hash=%s lang=%s blocks=%d", saved.PageHash[:minInt(12, len(saved.PageHash))], saved.TargetLang, len(saved.Blocks))
+		writeJSON(w, http.StatusOK, saved)
 	case http.MethodDelete:
+		pageHash := strings.TrimSpace(r.URL.Query().Get("hash"))
+		targetLang := strings.TrimSpace(r.URL.Query().Get("lang"))
+		if pageHash == "" || targetLang == "" {
+			writeError(w, http.StatusBadRequest, "hash and lang query parameters are required")
+			return
+		}
 		if err := s.translator.DeleteCached(r.Context(), pageHash, targetLang); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -621,8 +648,11 @@ func (s *Server) handleTranslateBlocks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "page_hash is required")
 		return
 	}
+	start := time.Now()
 	tr, err := s.translator.TranslateBlocks(r.Context(), req)
 	if err != nil {
+		log.Printf("translate blocks FAILED hash=%s lang=%s blocks=%d elapsed=%s err=%v",
+			req.PageHash[:minInt(12, len(req.PageHash))], req.TargetLang, len(req.Blocks), time.Since(start).Round(time.Millisecond), err)
 		if errors.Is(err, translate.ErrTranslatorDisabled) {
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
@@ -630,6 +660,8 @@ func (s *Server) handleTranslateBlocks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	log.Printf("translate blocks OK hash=%s lang=%s blocks=%d cached=%v engine=%s elapsed=%s",
+		tr.PageHash[:minInt(12, len(tr.PageHash))], tr.TargetLang, len(tr.Blocks), tr.Cached, tr.Engine, time.Since(start).Round(time.Millisecond))
 	writeJSON(w, http.StatusOK, tr)
 }
 
@@ -651,8 +683,11 @@ func (s *Server) handleTranslateVision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "page_hash is required")
 		return
 	}
+	start := time.Now()
 	tr, err := s.translator.TranslateVision(r.Context(), req)
 	if err != nil {
+		log.Printf("translate vision FALLBACK/ERR hash=%s lang=%s elapsed=%s err=%v",
+			req.PageHash[:minInt(12, len(req.PageHash))], req.TargetLang, time.Since(start).Round(time.Millisecond), err)
 		if errors.Is(err, translate.ErrNeedsOCRFallback) {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 				"needs_ocr_fallback": true,
@@ -663,7 +698,58 @@ func (s *Server) handleTranslateVision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	log.Printf("translate vision OK hash=%s lang=%s blocks=%d cached=%v elapsed=%s",
+		tr.PageHash[:minInt(12, len(tr.PageHash))], tr.TargetLang, len(tr.Blocks), tr.Cached, time.Since(start).Round(time.Millisecond))
 	writeJSON(w, http.StatusOK, tr)
+}
+
+func (s *Server) handleTranslateManifest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.translator == nil {
+		writeError(w, http.StatusServiceUnavailable, "translator unavailable")
+		return
+	}
+	manifest, err := s.translator.ChapterManifest(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, manifest)
+}
+
+func (s *Server) handleTranslateChapter(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.translator == nil {
+		writeError(w, http.StatusServiceUnavailable, "translator unavailable")
+		return
+	}
+	var req translate.ChapterRecord
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	if err := validateChapterParams(req.SourceDir, req.MangaDir, req.ChapterDir); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.translator.MarkChapterTranslated(r.Context(), req); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"marked": true})
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func (s *Server) shouldReadDirect(ctx context.Context, sourceDir, mangaDir, chapterDir string) bool {
