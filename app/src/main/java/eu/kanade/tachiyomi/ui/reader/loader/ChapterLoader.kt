@@ -4,6 +4,7 @@ import android.content.Context
 import eu.kanade.domain.chapter.model.toSChapter
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -37,6 +38,8 @@ class ChapterLoader(
     private val source: Source,
     private val translationPreferences: TranslationPreferences,
     private val translationRepository: TranslationRepository,
+    private val translationIndexCache: TranslationIndexCache,
+    private val onTranslationError: (Throwable) -> Unit = {},
 ) {
 
     /**
@@ -126,7 +129,15 @@ class ChapterLoader(
             else -> error(context.stringResource(MR.strings.loader_not_implemented_error))
         }
         return if (translationPreferences.enabled.get()) {
-            TranslatingPageLoader(baseLoader, translationRepository)
+            TranslatingPageLoader(
+                delegate = baseLoader,
+                source = source,
+                mangaTitle = manga.title,
+                readerChapter = chapter,
+                translationRepository = translationRepository,
+                translationIndexCache = translationIndexCache,
+                onTranslationError = onTranslationError,
+            )
         } else {
             baseLoader
         }

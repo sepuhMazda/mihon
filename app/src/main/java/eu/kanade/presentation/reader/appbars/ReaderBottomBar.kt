@@ -16,6 +16,7 @@ import mihon.icons.custommaterialsymbols.CustomMaterialSymbols
 import mihon.icons.custommaterialsymbols.rounded.CropOff
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.Crop
+import mihon.icons.materialsymbols.rounded.EditNote
 import mihon.icons.materialsymbols.rounded.Public
 import mihon.icons.materialsymbols.rounded.Settings
 import tachiyomi.i18n.MR
@@ -31,6 +32,7 @@ fun ReaderBottomBar(
     onClickCropBorder: () -> Unit,
     translateEnabled: Boolean,
     onClickTranslate: () -> Unit,
+    onClickEditTranslation: () -> Unit,
     onClickSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -67,6 +69,16 @@ fun ReaderBottomBar(
                 contentDescription = stringResource(MR.strings.action_translate),
                 tint = if (translateEnabled) MaterialTheme.colorScheme.primary else LocalContentColor.current,
             )
+        }
+
+        if (translateEnabled) {
+            IconButton(onClick = onClickEditTranslation) {
+                Icon(
+                    imageVector = MaterialSymbols.Rounded.EditNote,
+                    contentDescription = "Edit translation",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
 
         IconButton(onClick = onClickSettings) {

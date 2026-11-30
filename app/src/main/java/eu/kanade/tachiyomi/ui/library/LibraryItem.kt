@@ -18,5 +18,7 @@ data class LibraryItem(
         val unreadCount: Long,
         val isLocal: Boolean,
         val sourceLanguage: String,
+        val translatedCount: Int = 0,
+        val isTranslating: Boolean = false,
     )
 }

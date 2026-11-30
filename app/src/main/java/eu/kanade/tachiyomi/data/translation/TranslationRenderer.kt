@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.data.translation
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -15,7 +14,6 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.remote.RemoteTranslationBlock
 import java.io.File
-import java.io.IOException
 import kotlin.math.max
 import kotlin.math.min
 
@@ -32,18 +30,7 @@ class TranslationRenderer {
             return
         }
 
-        val opts = BitmapFactory.Options().apply {
-            inMutable = true
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size, opts)
-            ?: throw IOException("Failed to decode image for translation rendering")
-
-        val bitmap = if (decoded.isMutable && decoded.config == Bitmap.Config.ARGB_8888) {
-            decoded
-        } else {
-            decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
-        }
+        val bitmap = PageBitmapDecoder.decode(rawImageBytes, mutable = true)
 
         try {
             val canvas = Canvas(bitmap)

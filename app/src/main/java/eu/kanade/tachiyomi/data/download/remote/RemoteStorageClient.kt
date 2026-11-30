@@ -391,10 +391,13 @@ class RemoteStorageClient(
     suspend fun translateBlocks(payload: RemoteTranslateBlocksRequest): RemotePageTranslation =
         withContext(Dispatchers.IO) {
             executeWithFailover { baseUrl, httpClient ->
+                val translateHttp = httpClient.newBuilder()
+                    .readTimeout(100, TimeUnit.SECONDS)
+                    .build()
                 val body = json.encodeToString(RemoteTranslateBlocksRequest.serializer(), payload)
                     .toRequestBody(JSON_MEDIA_TYPE)
                 val req = requestBuilder(baseUrl, "/api/v1/translate/blocks").post(body).build()
-                httpClient.newCall(req).execute().use { resp ->
+                translateHttp.newCall(req).execute().use { resp ->
                     val respBody = resp.body.string()
                     if (!resp.isSuccessful) {
                         throw IOException("Translate blocks HTTP ${resp.code}: $respBody")
@@ -407,10 +410,13 @@ class RemoteStorageClient(
     suspend fun translateVision(payload: RemoteTranslateVisionRequest): RemoteVisionResult =
         withContext(Dispatchers.IO) {
             executeWithFailover { baseUrl, httpClient ->
+                val translateHttp = httpClient.newBuilder()
+                    .readTimeout(100, TimeUnit.SECONDS)
+                    .build()
                 val body = json.encodeToString(RemoteTranslateVisionRequest.serializer(), payload)
                     .toRequestBody(JSON_MEDIA_TYPE)
                 val req = requestBuilder(baseUrl, "/api/v1/translate/vision").post(body).build()
-                httpClient.newCall(req).execute().use { resp ->
+                translateHttp.newCall(req).execute().use { resp ->
                     val respBody = resp.body.string()
                     if (resp.code == 422) {
                         return@executeWithFailover RemoteVisionResult.NeedsOcrFallback(respBody)
@@ -422,6 +428,51 @@ class RemoteStorageClient(
                 }
             }
         }
+
+    suspend fun saveManualTranslation(payload: RemotePageTranslation): RemotePageTranslation =
+        withContext(Dispatchers.IO) {
+            executeWithFailover { baseUrl, httpClient ->
+                val body = json.encodeToString(RemotePageTranslation.serializer(), payload)
+                    .toRequestBody(JSON_MEDIA_TYPE)
+                val req = requestBuilder(baseUrl, "/api/v1/translate/page").put(body).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Save manual translation HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemotePageTranslation>(respBody)
+                }
+            }
+        }
+
+    suspend fun getTranslatedChaptersManifest(): Result<RemoteTranslatedChaptersManifest> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                executeWithFailover { baseUrl, httpClient ->
+                    val req = requestBuilder(baseUrl, "/api/v1/translate/manifest").get().build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        val respBody = resp.body.string()
+                        if (!resp.isSuccessful) {
+                            throw IOException("Translate manifest HTTP ${resp.code}: $respBody")
+                        }
+                        json.decodeFromString<RemoteTranslatedChaptersManifest>(respBody)
+                    }
+                }
+            }
+        }
+
+    suspend fun markChapterTranslated(payload: RemoteTranslatedChapterRequest) = withContext(Dispatchers.IO) {
+        executeWithFailover { baseUrl, httpClient ->
+            val body = json.encodeToString(RemoteTranslatedChapterRequest.serializer(), payload)
+                .toRequestBody(JSON_MEDIA_TYPE)
+            val req = requestBuilder(baseUrl, "/api/v1/translate/chapter").put(body).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("Mark chapter translated HTTP ${resp.code}: ${resp.body.string()}")
+                }
+            }
+        }
+    }
 
     private fun postRename(payload: RemoteRenameRequest) {
         executeWithFailover { baseUrl, httpClient ->

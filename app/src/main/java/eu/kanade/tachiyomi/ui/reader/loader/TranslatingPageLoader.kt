@@ -1,7 +1,10 @@
 package eu.kanade.tachiyomi.ui.reader.loader
 
+import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.data.translation.TranslationRepository
+import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,21 +18,35 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Decorator around any [PageLoader] that translates and renders each page non-destructively
- * using proxy delegate pages so viewers (Pager, Webtoon, WebGPU) never race with the underlying loader.
+ * using isolated delegate pages and a private delegate [ReaderChapter] so preloaders
+ * ([RemoteDownloadPageLoader], [HttpPageLoader]) can never overwrite UI pages with untranslated streams.
  */
 internal class TranslatingPageLoader(
     private val delegate: PageLoader,
+    private val source: Source,
+    private val mangaTitle: String,
+    private val readerChapter: ReaderChapter,
     private val translationRepository: TranslationRepository,
+    private val translationIndexCache: TranslationIndexCache,
+    private val onTranslationError: (Throwable) -> Unit = {},
 ) : PageLoader() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val delegatePages = ConcurrentHashMap<Int, ReaderPage>()
     private val uiPages = ConcurrentHashMap<Int, ReaderPage>()
     private val activeJobs = ConcurrentHashMap<Int, Job>()
+    private val errorReported = AtomicBoolean(false)
+    private val translatedPageCount = AtomicInteger(0)
+
+    // Private chapter instance exclusively for delegatePages so delegate preload never mutates uiPages.
+    private val delegateChapter = ReaderChapter(readerChapter.chapter)
 
     override var isLocal: Boolean
         get() = delegate.isLocal
@@ -39,6 +56,9 @@ internal class TranslatingPageLoader(
 
     override suspend fun getPages(): List<ReaderPage> {
         val rawPages = delegate.getPages()
+        rawPages.forEach { it.chapter = delegateChapter }
+        delegateChapter.state = ReaderChapter.State.Loaded(rawPages)
+
         delegatePages.clear()
         uiPages.clear()
         return rawPages.map { raw ->
@@ -72,6 +92,17 @@ internal class TranslatingPageLoader(
         launchTranslateIfNeeded(page, force = true)
     }
 
+    /**
+     * Loads and returns the original untranslated bytes of [pageIndex] for manual editing or re-translation.
+     */
+    suspend fun readOriginalPageBytes(pageIndex: Int): ByteArray = withContext(Dispatchers.IO) {
+        val rawPage = delegatePages[pageIndex]
+            ?: throw IOException("Page $pageIndex is not loaded")
+        ensureRawPageReady(rawPage)
+        val streamFn = rawPage.stream ?: throw IOException("Original page stream unavailable")
+        streamFn().use { it.readBytes() }
+    }
+
     override fun recycle() {
         super.recycle()
         scope.cancel()
@@ -93,28 +124,28 @@ internal class TranslatingPageLoader(
         job.invokeOnCompletion { activeJobs.remove(uiPage.index, job) }
     }
 
+    private suspend fun ensureRawPageReady(rawPage: ReaderPage) {
+        if (rawPage.status == Page.State.Ready && rawPage.stream != null) return
+        delegate.loadPage(rawPage)
+        val terminal = rawPage.statusFlow.first {
+            it == Page.State.Ready || it is Page.State.Error
+        }
+        if (terminal is Page.State.Error) {
+            throw terminal.error
+        }
+    }
+
     private suspend fun processPage(uiPage: ReaderPage, force: Boolean) {
         val rawPage = delegatePages[uiPage.index] ?: run {
             uiPage.status = Page.State.Error(IllegalStateException("Missing delegate page ${uiPage.index}"))
             return
         }
-        // Ensure delegate page has chapter reference for loaders like HttpPageLoader.
-        rawPage.chapter = uiPage.chapter
 
         try {
             uiPage.status = Page.State.DownloadImage
             uiPage.progress = 20
 
-            if (rawPage.status != Page.State.Ready || rawPage.stream == null) {
-                delegate.loadPage(rawPage)
-                val terminal = rawPage.statusFlow.first {
-                    it == Page.State.Ready || it is Page.State.Error
-                }
-                if (terminal is Page.State.Error) {
-                    uiPage.status = Page.State.Error(terminal.error)
-                    return
-                }
-            }
+            ensureRawPageReady(rawPage)
 
             val rawStreamFn = rawPage.stream ?: run {
                 uiPage.status = Page.State.Error(IllegalStateException("Delegate stream unavailable"))
@@ -128,14 +159,28 @@ internal class TranslatingPageLoader(
                 translationRepository.translateAndRenderToFile(rawBytes, force = force)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                // Graceful fallback: show original image instead of breaking reading when translator is unavailable.
+                // Graceful fallback: show original image instead of breaking reading, but notify once per chapter.
                 logcat(LogPriority.WARN, e) {
                     "Translation unavailable for page ${uiPage.index}; displaying original page"
+                }
+                if (errorReported.compareAndSet(false, true)) {
+                    onTranslationError(e)
                 }
                 uiPage.stream = { ByteArrayInputStream(rawBytes) }
                 uiPage.progress = 100
                 uiPage.status = Page.State.Ready
                 return
+            }
+
+            val doneCount = translatedPageCount.incrementAndGet()
+            if (doneCount == 1 || doneCount == delegatePages.size) {
+                translationIndexCache.markChapterTranslated(
+                    source = source,
+                    mangaTitle = mangaTitle,
+                    chapter = readerChapter.chapter,
+                    pagesDone = doneCount,
+                    totalPages = delegatePages.size.coerceAtLeast(doneCount),
+                )
             }
 
             uiPage.stream = { renderedFile.inputStream() }

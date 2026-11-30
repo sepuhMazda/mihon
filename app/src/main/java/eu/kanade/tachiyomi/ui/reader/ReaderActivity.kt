@@ -73,6 +73,7 @@ import eu.kanade.presentation.reader.ReaderNavigationOverlayState
 import eu.kanade.presentation.reader.ReaderPageActionsDialog
 import eu.kanade.presentation.reader.ReaderPageIndicator
 import eu.kanade.presentation.reader.ReadingModeSelectDialog
+import eu.kanade.presentation.reader.TranslationEditorDialog
 import eu.kanade.presentation.reader.appbars.ReaderAppBars
 import eu.kanade.presentation.reader.components.ChapterNavigatorType
 import eu.kanade.presentation.reader.settings.ReaderSettingsDialog
@@ -280,7 +281,7 @@ class ReaderActivity : BaseActivity() {
             }
 
             val onDismissRequest = viewModel::closeDialog
-            when (state.dialog) {
+            when (val dialog = state.dialog) {
                 is ReaderViewModel.Dialog.Settings -> {
                     ReaderSettingsDialog(
                         onDismissRequest = onDismissRequest,
@@ -317,6 +318,19 @@ class ReaderActivity : BaseActivity() {
                         onSetAsCover = viewModel::setAsCover,
                         onShare = viewModel::shareImage,
                         onSave = viewModel::saveImage,
+                    )
+                }
+                is ReaderViewModel.Dialog.TranslationEditor -> {
+                    TranslationEditorDialog(
+                        pageNumber = dialog.pageNumber,
+                        blocks = dialog.blocks,
+                        isLoading = dialog.isLoading,
+                        error = dialog.error,
+                        onDismissRequest = onDismissRequest,
+                        onSave = { updated ->
+                            viewModel.saveEditedTranslation(dialog.rawBytes, updated)
+                        },
+                        onRetranslate = viewModel::retranslateCurrentPage,
                     )
                 }
                 null -> {}
@@ -368,6 +382,14 @@ class ReaderActivity : BaseActivity() {
                 when (event) {
                     ReaderViewModel.Event.ReloadViewerChapters -> {
                         viewModel.state.value.viewerChapters?.let(::setChapters)
+                    }
+                    is ReaderViewModel.Event.RecreateViewer -> {
+                        updateViewer()
+                        setChapters(event.viewerChapters)
+                    }
+                    is ReaderViewModel.Event.TranslationMessage -> {
+                        menuToggleToast?.cancel()
+                        menuToggleToast = toast(event.message)
                     }
                     ReaderViewModel.Event.PageChanged -> {
                         displayRefreshHost.flash()
@@ -618,6 +640,7 @@ class ReaderActivity : BaseActivity() {
                     if (enabled) MR.strings.reader_translate_on else MR.strings.reader_translate_off,
                 )
             },
+            onClickEditTranslation = viewModel::openTranslationEditor,
             onClickSettings = viewModel::openSettingsDialog,
         )
     }

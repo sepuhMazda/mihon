@@ -29,9 +29,11 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.download.remote.RemoteTranslationBlock
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
+import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
@@ -39,6 +41,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.reader.loader.ChapterLoader
 import eu.kanade.tachiyomi.ui.reader.loader.DownloadPageLoader
 import eu.kanade.tachiyomi.ui.reader.loader.HttpPageLoader
+import eu.kanade.tachiyomi.ui.reader.loader.TranslatingPageLoader
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -131,6 +134,7 @@ class ReaderViewModel(
     private val downloadCache: DownloadCache,
     val translationPreferences: TranslationPreferences,
     private val translationRepository: TranslationRepository,
+    private val translationIndexCache: TranslationIndexCache,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -366,6 +370,11 @@ class ReaderViewModel(
                     source,
                     translationPreferences,
                     translationRepository,
+                    translationIndexCache,
+                    onTranslationError = { err ->
+                        val msg = err.message?.take(120) ?: err::class.java.simpleName
+                        eventChannel.trySend(Event.TranslationMessage("Translate failed: $msg"))
+                    },
                 )
 
                 chapterList = loadChapterList()
@@ -901,8 +910,13 @@ class ReaderViewModel(
 
     fun toggleTranslation(): Boolean {
         val enabled = translationPreferences.enabled.toggle()
-        val loader = loader ?: return enabled
-        val curr = state.value.currentChapter ?: return enabled
+        reloadCurrentChapterForTranslation()
+        return enabled
+    }
+
+    private fun reloadCurrentChapterForTranslation() {
+        val loader = loader ?: return
+        val curr = state.value.currentChapter ?: return
         val currentPageIdx = (state.value.currentPage - 1).coerceAtLeast(0)
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -913,13 +927,130 @@ class ReaderViewModel(
             }
             chapterList = chapterList.toMutableList().apply { set(pos, freshChapter) }
             try {
-                loadChapter(loader, freshChapter)
+                val newChapters = loadChapter(loader, freshChapter)
+                // Always recreate viewer because ViewerChapters/ReaderChapter equality compares only loadedChapter.
+                eventChannel.send(Event.RecreateViewer(newChapters))
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                logcat(LogPriority.ERROR, e) { "Failed to reload chapter after toggling translation" }
+                logcat(LogPriority.ERROR, e) { "Failed to reload chapter for translation" }
+                eventChannel.trySend(
+                    Event.TranslationMessage("Failed to reload chapter: ${e.message ?: e::class.java.simpleName}"),
+                )
             }
         }
-        return enabled
+    }
+
+    fun openTranslationEditor() {
+        val curr = state.value.currentChapter ?: return
+        val pageNumber = state.value.currentPage.coerceAtLeast(1)
+        val pageIndex = (pageNumber - 1).coerceAtLeast(0)
+
+        mutableState.update {
+            it.copy(
+                menuVisible = false,
+                dialog = Dialog.TranslationEditor(
+                    pageNumber = pageNumber,
+                    rawBytes = ByteArray(0),
+                    blocks = emptyList(),
+                    isLoading = true,
+                ),
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val rawBytes = readOriginalBytesForPage(curr, pageIndex)
+                val translation = translationRepository.getOrTranslatePage(rawBytes, force = false)
+                mutableState.update {
+                    it.copy(
+                        dialog = Dialog.TranslationEditor(
+                            pageNumber = pageNumber,
+                            rawBytes = rawBytes,
+                            blocks = translation.blocks,
+                            isLoading = false,
+                        ),
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                logcat(LogPriority.ERROR, e) { "Failed to open translation editor for page $pageNumber" }
+                mutableState.update {
+                    it.copy(
+                        dialog = Dialog.TranslationEditor(
+                            pageNumber = pageNumber,
+                            rawBytes = ByteArray(0),
+                            blocks = emptyList(),
+                            isLoading = false,
+                            error = "Failed to load translation: ${e.message ?: e::class.java.simpleName}",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveEditedTranslation(rawBytes: ByteArray, updatedBlocks: List<RemoteTranslationBlock>) {
+        if (rawBytes.isEmpty()) {
+            closeDialog()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                translationRepository.saveManualEdit(rawBytes, updatedBlocks)
+                val curr = state.value.currentChapter
+                val currentManga = manga
+                val currentSource = state.value.source
+                if (curr != null && currentManga != null && currentSource != null) {
+                    translationIndexCache.markChapterTranslated(
+                        source = currentSource,
+                        mangaTitle = currentManga.title,
+                        chapter = curr.chapter,
+                        pagesDone = 1,
+                        totalPages = curr.pages?.size ?: 1,
+                    )
+                }
+                closeDialog()
+                eventChannel.trySend(Event.TranslationMessage("Translation saved"))
+                reloadCurrentChapterForTranslation()
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                logcat(LogPriority.ERROR, e) { "Failed to save edited translation" }
+                eventChannel.trySend(
+                    Event.TranslationMessage("Save failed: ${e.message ?: e::class.java.simpleName}"),
+                )
+            }
+        }
+    }
+
+    fun retranslateCurrentPage() {
+        val curr = state.value.currentChapter ?: return
+        val pageIndex = (state.value.currentPage - 1).coerceAtLeast(0)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val rawBytes = readOriginalBytesForPage(curr, pageIndex)
+                translationRepository.translateAndRenderToFile(rawBytes, force = true)
+                closeDialog()
+                eventChannel.trySend(Event.TranslationMessage("Page re-translated"))
+                reloadCurrentChapterForTranslation()
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                logcat(LogPriority.ERROR, e) { "Failed to re-translate page" }
+                eventChannel.trySend(
+                    Event.TranslationMessage("Re-translate failed: ${e.message ?: e::class.java.simpleName}"),
+                )
+            }
+        }
+    }
+
+    private suspend fun readOriginalBytesForPage(curr: ReaderChapter, pageIndex: Int): ByteArray {
+        val pageLoader = curr.pageLoader
+        if (pageLoader is TranslatingPageLoader) {
+            return pageLoader.readOriginalPageBytes(pageIndex)
+        }
+        val page = curr.pages?.getOrNull(pageIndex)
+            ?: throw IllegalStateException("Page $pageIndex not available")
+        val streamFn = page.stream ?: throw IllegalStateException("Page stream not ready")
+        return streamFn().use { it.readBytes() }
     }
 
     /**
@@ -1138,10 +1269,19 @@ class ReaderViewModel(
         data object ReadingModeSelect : Dialog
         data object OrientationModeSelect : Dialog
         data class PageActions(val page: ReaderPage) : Dialog
+        data class TranslationEditor(
+            val pageNumber: Int,
+            val rawBytes: ByteArray,
+            val blocks: List<RemoteTranslationBlock>,
+            val isLoading: Boolean = false,
+            val error: String? = null,
+        ) : Dialog
     }
 
     sealed interface Event {
         data object ReloadViewerChapters : Event
+        data class RecreateViewer(val viewerChapters: ViewerChapters) : Event
+        data class TranslationMessage(val message: String) : Event
         data object PageChanged : Event
         data class SetOrientation(val orientation: Int) : Event
         data class SetCoverResult(val result: SetAsCoverResult) : Event

@@ -23,6 +23,8 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.track.TrackerManager
+import eu.kanade.tachiyomi.data.translation.ChapterTranslationManager
+import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
@@ -71,6 +73,7 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.applyFilter
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.TranslationPreferences
 import tachiyomi.domain.track.interactor.GetTracksPerManga
 import tachiyomi.domain.track.model.Track
 import tachiyomi.source.local.isLocal
@@ -98,6 +101,9 @@ class LibraryViewModel(
     private val downloadManager: DownloadManager,
     private val downloadCache: DownloadCache,
     private val trackerManager: TrackerManager,
+    private val translationIndexCache: TranslationIndexCache,
+    private val chapterTranslationManager: ChapterTranslationManager,
+    private val translationPreferences: TranslationPreferences,
 ) : ViewModel() {
 
     private val subscriberGate = SubscriberGate()
@@ -415,18 +421,32 @@ class LibraryViewModel(
     }
 
     private fun getFavoritesFlow(): Flow<List<LibraryItem>> {
+        val translationState = combine(
+            translationIndexCache.revision,
+            chapterTranslationManager.activeChapters,
+            translationPreferences.targetLang.changes(),
+            ::Triple,
+        )
         return combine(
             getLibraryManga.subscribe(),
             getLibraryItemPreferencesFlow(),
             downloadCache.changes.pausedWhileUnsubscribed(),
-        ) { libraryManga, preferences, _ ->
+            translationState,
+        ) { libraryManga, preferences, _, (_, activeTranslations, targetLang) ->
             val sources = libraryManga
                 .mapTo(mutableSetOf()) { it.manga.source }
                 .associateWith { sourceManager.getOrStub(it) }
             val downloadCounts = downloadManager.getDownloadCounts(libraryManga.map { it.manga })
+            val translatingMangaIds = activeTranslations.values.mapTo(HashSet()) { it.mangaId }
             libraryManga.map { manga ->
                 val source = sources.getValue(manga.manga.source)
                 val downloadCount = downloadCounts.getValue(manga.id)
+                val translatedCount = translationIndexCache.getTranslatedChapterCount(
+                    mangaTitle = manga.manga.title,
+                    sourceId = manga.manga.source,
+                    targetLang = targetLang,
+                )
+                val isTranslating = manga.id in translatingMangaIds
                 LibraryItem(
                     libraryManga = manga,
                     downloadCount = downloadCount,
@@ -455,6 +475,8 @@ class LibraryViewModel(
                         } else {
                             ""
                         },
+                        translatedCount = translatedCount,
+                        isTranslating = isTranslating,
                     ),
                 )
             }

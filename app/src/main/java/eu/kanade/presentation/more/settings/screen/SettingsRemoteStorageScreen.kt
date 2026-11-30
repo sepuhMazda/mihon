@@ -41,6 +41,7 @@ data object SettingsRemoteStorageScreen : SearchableSettings {
         val syncManager = remember { context.appGraph.remoteLibrarySyncManager }
         val translationPreferences = remember { context.appGraph.translationPreferences }
         val translationRepository = remember { context.appGraph.translationRepository }
+        val translationIndexCache = remember { context.appGraph.translationIndexCache }
 
         val token by preferences.apiToken.collectAsState()
         val enabled by preferences.enabled.collectAsState()
@@ -131,6 +132,7 @@ data object SettingsRemoteStorageScreen : SearchableSettings {
                         client.health()
                             .onSuccess { h ->
                                 remoteCache.refresh(force = true)
+                                translationIndexCache.refresh()
                                 syncManager.getRemoteMeta().onSuccess { meta ->
                                     syncStatusSubtitle = formatSyncMeta(meta)
                                 }

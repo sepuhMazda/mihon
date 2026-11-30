@@ -45,6 +45,9 @@ import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
+import eu.kanade.tachiyomi.data.translation.ChapterTranslationManager
+import eu.kanade.tachiyomi.data.translation.ChapterTranslationProgress
+import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
@@ -104,6 +107,7 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.domain.manga.model.applyFilter
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.TranslationPreferences
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.i18n.MR
 import tachiyomi.source.local.isLocal
@@ -144,6 +148,9 @@ class MangaViewModel(
     private val sourceManager: SourceManager,
     private val refreshTracks: RefreshTracks,
     private val coverCache: CoverCache,
+    private val translationIndexCache: TranslationIndexCache,
+    private val chapterTranslationManager: ChapterTranslationManager,
+    private val translationPreferences: TranslationPreferences,
 ) : ViewModel() {
 
     private val subscriberGate = SubscriberGate()
@@ -215,6 +222,13 @@ class MangaViewModel(
         }
     }
 
+    private val translationState = combine(
+        translationIndexCache.revision,
+        chapterTranslationManager.activeChapters,
+        translationPreferences.targetLang.changes(),
+        ::Triple,
+    )
+
     private val mangaAndChapters = combine(
         flow {
             // So an entry outside the library isn't shown with its old chapter settings first
@@ -224,13 +238,14 @@ class MangaViewModel(
             .distinctUntilChanged(),
         downloadCache.changes.pausedWhileUnsubscribed(),
         downloadManager.queueState.pausedWhileUnsubscribed(),
-    ) { (manga, chapters), _, _ ->
+        translationState,
+    ) { (manga, chapters), _, _, (_, activeTranslations, targetLang) ->
         val source = sourceManager.getOrStub(manga.source)
         MangaAndChapters(
             manga = manga,
             source = source,
             sourceName = source.getNameForMangaInfo(sourcePreferences),
-            chapters = chapters.toChapterListItems(manga),
+            chapters = chapters.toChapterListItems(manga, targetLang, activeTranslations),
         )
     }
 
@@ -593,10 +608,20 @@ class MangaViewModel(
         return downloadProgress[chapterId] ?: 0
     }
 
-    private fun List<Chapter>.toChapterListItems(manga: Manga): List<ChapterList.Item> {
+    private fun List<Chapter>.toChapterListItems(
+        manga: Manga,
+        targetLang: String,
+        activeTranslations: Map<Long, ChapterTranslationProgress>,
+    ): List<ChapterList.Item> {
         val isLocal = manga.isLocal()
         val queuedDownloads = if (isLocal) emptyMap() else downloadManager.getQueuedDownloadsByChapterId()
         val downloadedChapterIds = if (isLocal) emptySet() else downloadManager.getDownloadedChapterIds(this, manga)
+        val translatedChapterIds = translationIndexCache.getTranslatedChapterIds(
+            chapters = this,
+            mangaTitle = manga.title,
+            sourceId = manga.source,
+            targetLang = targetLang,
+        )
         return map { chapter ->
             val activeDownload = queuedDownloads[chapter.id]
             val downloaded = isLocal || chapter.id in downloadedChapterIds
@@ -609,6 +634,8 @@ class MangaViewModel(
             ChapterList.Item(
                 chapter = chapter,
                 downloadState = downloadState,
+                isTranslated = chapter.id in translatedChapterIds,
+                translationProgress = activeTranslations[chapter.id],
             )
         }
     }
@@ -1217,6 +1244,8 @@ sealed class ChapterList {
         val chapter: Chapter,
         val downloadState: Download.State,
         val selected: Boolean = false,
+        val isTranslated: Boolean = false,
+        val translationProgress: ChapterTranslationProgress? = null,
     ) : ChapterList() {
         val id = chapter.id
         val isDownloaded = downloadState == Download.State.DOWNLOADED

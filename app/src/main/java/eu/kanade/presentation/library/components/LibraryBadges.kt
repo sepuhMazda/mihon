@@ -21,6 +21,20 @@ internal fun DownloadsBadge(count: Int) {
 }
 
 @Composable
+internal fun TranslatedBadge(count: Int, isTranslating: Boolean) {
+    val label = when {
+        isTranslating -> "TR..."
+        count > 0 -> "TR $count"
+        else -> return
+    }
+    Badge(
+        text = label,
+        color = MaterialTheme.colorScheme.secondary,
+        textColor = MaterialTheme.colorScheme.onSecondary,
+    )
+}
+
+@Composable
 internal fun UnreadBadge(count: Long) {
     if (count > 0) {
         Badge(text = "$count")

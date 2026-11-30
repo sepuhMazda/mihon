@@ -191,3 +191,21 @@ sealed interface RemoteVisionResult {
     data class Success(val translation: RemotePageTranslation) : RemoteVisionResult
     data class NeedsOcrFallback(val reason: String) : RemoteVisionResult
 }
+
+@Serializable
+data class RemoteTranslatedChapterRequest(
+    val source: String,
+    val manga: String,
+    val chapter: String,
+    @SerialName("target_lang")
+    val targetLang: String,
+    @SerialName("pages_done")
+    val pagesDone: Int = 0,
+    @SerialName("total_pages")
+    val totalPages: Int = 0,
+)
+
+@Serializable
+data class RemoteTranslatedChaptersManifest(
+    val languages: Map<String, Map<String, Map<String, List<String>>>> = emptyMap(),
+)

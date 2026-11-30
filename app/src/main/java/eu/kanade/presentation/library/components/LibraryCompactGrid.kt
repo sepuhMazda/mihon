@@ -47,6 +47,10 @@ internal fun LibraryCompactGrid(
                 coverBadgeStart = {
                     DownloadsBadge(count = libraryItem.badges.downloadCount)
                     UnreadBadge(count = libraryItem.badges.unreadCount)
+                    TranslatedBadge(
+                        count = libraryItem.badges.translatedCount,
+                        isTranslating = libraryItem.badges.isTranslating,
+                    )
                 },
                 coverBadgeEnd = {
                     LanguageBadge(

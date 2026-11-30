@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.data.translation
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Base64
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
@@ -11,6 +10,7 @@ import eu.kanade.tachiyomi.data.download.remote.RemotePageTranslation
 import eu.kanade.tachiyomi.data.download.remote.RemoteStorageClient
 import eu.kanade.tachiyomi.data.download.remote.RemoteTranslateBlocksRequest
 import eu.kanade.tachiyomi.data.download.remote.RemoteTranslateVisionRequest
+import eu.kanade.tachiyomi.data.download.remote.RemoteTranslationBlock
 import eu.kanade.tachiyomi.data.download.remote.RemoteVisionResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -104,6 +104,40 @@ class TranslationRepository(
         renderedFile
     }
 
+    suspend fun saveManualEdit(
+        rawImageBytes: ByteArray,
+        updatedBlocks: List<RemoteTranslationBlock>,
+    ): File = withContext(Dispatchers.IO) {
+        val targetLang = translationPreferences.targetLang.get()
+        val pageHash = sha256Hex(rawImageBytes)
+        val existing = readLocalJson(pageHash, targetLang)
+
+        val edited = RemotePageTranslation(
+            pageHash = pageHash,
+            targetLang = targetLang,
+            sourceLang = existing?.sourceLang ?: translationPreferences.sourceScript.get(),
+            engine = "manual_edit",
+            blocks = updatedBlocks,
+            updatedAt = System.currentTimeMillis() / 1000L,
+        )
+
+        val persisted = if (remoteStoragePreferences.isConfiguredAndEnabled()) {
+            runCatching { remoteStorageClient.saveManualTranslation(edited) }
+                .onFailure { e ->
+                    logcat(LogPriority.WARN, e) { "Failed to sync manual edit to Jetson; keeping local edit" }
+                }
+                .getOrDefault(edited)
+        } else {
+            edited
+        }
+
+        writeLocalJson(persisted)
+        val renderedFile = renderedFileFor(pageHash, targetLang)
+        renderedFile.delete()
+        renderer.renderToFile(rawImageBytes, persisted.blocks, renderedFile)
+        renderedFile
+    }
+
     suspend fun clearLocalRenderedCache() = withContext(Dispatchers.IO) {
         renderedCacheRoot.deleteRecursively()
     }
@@ -159,8 +193,7 @@ class TranslationRepository(
         }
 
         // Mode A (Default & NSFW-safe): On-device ML Kit OCR + 9Router Text translation.
-        val bitmap = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size)
-            ?: throw IOException("Failed to decode page image for OCR")
+        val bitmap = PageBitmapDecoder.decode(rawImageBytes, mutable = false)
         val blocks = try {
             ocrEngine.extractBlocks(bitmap, sourceScript)
         } finally {
@@ -179,8 +212,11 @@ class TranslationRepository(
     }
 
     private fun compressForVisionBase64(rawBytes: ByteArray): String {
-        val original = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-            ?: return Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+        val original = try {
+            PageBitmapDecoder.decode(rawBytes, mutable = false)
+        } catch (_: Throwable) {
+            return Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+        }
         val maxSide = 1600
         val scale = minOf(1f, maxSide.toFloat() / max(original.width, original.height).toFloat())
         val scaled = if (scale < 0.99f) {
