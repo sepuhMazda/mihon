@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.reader.loader
 
+import eu.kanade.tachiyomi.data.translation.TranslationDiagnostics
 import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.source.Source
@@ -36,6 +37,7 @@ internal class TranslatingPageLoader(
     private val readerChapter: ReaderChapter,
     private val translationRepository: TranslationRepository,
     private val translationIndexCache: TranslationIndexCache,
+    private val diagnostics: TranslationDiagnostics,
     private val onTranslationError: (Throwable) -> Unit = {},
 ) : PageLoader() {
 
@@ -59,6 +61,10 @@ internal class TranslatingPageLoader(
         val rawPages = delegate.getPages()
         rawPages.forEach { it.chapter = delegateChapter }
         delegateChapter.state = ReaderChapter.State.Loaded(rawPages)
+        diagnostics.info(
+            "Loader",
+            "TranslatingPageLoader.getPages: manga='$mangaTitle' ch='${readerChapter.chapter.name}' pages=${rawPages.size} base=${delegate::class.java.simpleName}",
+        )
 
         delegatePages.clear()
         uiPages.clear()
@@ -165,9 +171,7 @@ internal class TranslatingPageLoader(
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 // Graceful fallback: show original image instead of breaking reading, but notify once per chapter.
-                logcat(LogPriority.WARN, e) {
-                    "Translation unavailable for page ${uiPage.index}; displaying original page"
-                }
+                diagnostics.error("Loader", "Translation failed on page ${uiPage.index + 1}", e)
                 if (errorReported.compareAndSet(false, true)) {
                     onTranslationError(e)
                 }

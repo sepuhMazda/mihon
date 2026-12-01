@@ -474,6 +474,19 @@ class RemoteStorageClient(
         }
     }
 
+    fun sendTranslationClientLog(level: String, message: String) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val body = json.encodeToString(
+                    RemoteTranslateClientLogRequest.serializer(),
+                    RemoteTranslateClientLogRequest(level = level, message = message.take(800)),
+                ).toRequestBody(JSON_MEDIA_TYPE)
+                val req = requestBuilder(baseUrl, "/api/v1/translate/client-log").post(body).build()
+                httpClient.newCall(req).execute().use { _ -> }
+            }
+        }
+    }
+
     private fun postRename(payload: RemoteRenameRequest) {
         executeWithFailover { baseUrl, httpClient ->
             val body = json.encodeToString(RemoteRenameRequest.serializer(), payload)

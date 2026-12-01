@@ -4,6 +4,7 @@ import android.content.Context
 import eu.kanade.domain.chapter.model.toSChapter
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.translation.TranslationDiagnostics
 import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.source.Source
@@ -39,6 +40,7 @@ class ChapterLoader(
     private val translationPreferences: TranslationPreferences,
     private val translationRepository: TranslationRepository,
     private val translationIndexCache: TranslationIndexCache,
+    private val translationDiagnostics: TranslationDiagnostics,
     private val onTranslationError: (Throwable) -> Unit = {},
 ) {
 
@@ -128,7 +130,12 @@ class ChapterLoader(
             source is StubSource -> error(context.stringResource(MR.strings.source_not_installed, source.toString()))
             else -> error(context.stringResource(MR.strings.loader_not_implemented_error))
         }
-        return if (translationPreferences.enabled.get()) {
+        val translateOn = translationPreferences.enabled.get()
+        translationDiagnostics.info(
+            "ChapterLoader",
+            "ch='${dbChapter.name}' translate=$translateOn base=${baseLoader::class.java.simpleName}",
+        )
+        return if (translateOn) {
             TranslatingPageLoader(
                 delegate = baseLoader,
                 source = source,
@@ -136,6 +143,7 @@ class ChapterLoader(
                 readerChapter = chapter,
                 translationRepository = translationRepository,
                 translationIndexCache = translationIndexCache,
+                diagnostics = translationDiagnostics,
                 onTranslationError = onTranslationError,
             )
         } else {

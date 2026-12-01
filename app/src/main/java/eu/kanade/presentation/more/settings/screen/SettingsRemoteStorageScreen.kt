@@ -1,18 +1,34 @@
 package eu.kanade.presentation.more.settings.screen
 
 import android.text.format.Formatter
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.data.download.remote.RemoteSyncMetaResponse
 import eu.kanade.tachiyomi.data.download.remote.RemoteTranslateStatusResponse
+import eu.kanade.tachiyomi.util.system.copyToClipboard
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -42,9 +58,12 @@ data object SettingsRemoteStorageScreen : SearchableSettings {
         val translationPreferences = remember { context.appGraph.translationPreferences }
         val translationRepository = remember { context.appGraph.translationRepository }
         val translationIndexCache = remember { context.appGraph.translationIndexCache }
+        val translationDiagnostics = remember { context.appGraph.translationDiagnostics }
 
         val token by preferences.apiToken.collectAsState()
         val enabled by preferences.enabled.collectAsState()
+        val diagLogs by translationDiagnostics.logsText.collectAsState()
+        var showLogsDialog by remember { mutableStateOf(false) }
         var healthSubtitle by remember { mutableStateOf<String?>(null) }
         var reindexSubtitle by remember { mutableStateOf<String?>(null) }
         var syncStatusSubtitle by remember { mutableStateOf<String?>(null) }
@@ -319,9 +338,59 @@ data object SettingsRemoteStorageScreen : SearchableSettings {
                             }
                         },
                     ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = "View translator logs",
+                        subtitle = diagLogs.lineSequence().lastOrNull()?.take(80)?.ifBlank { null }
+                            ?: "No translation logs recorded yet",
+                        onClick = { showLogsDialog = true },
+                    ),
                 ),
             ),
             Preference.PreferenceItem.InfoPreference(stringResource(MR.strings.pref_remote_storage_info)),
         )
+            .also {
+                if (showLogsDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showLogsDialog = false },
+                        title = { Text("Translator Logs") },
+                        text = {
+                            SelectionContainer {
+                                Text(
+                                    text = diagLogs.ifBlank { "No translation logs recorded yet." },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 380.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState()),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    context.copyToClipboard("Translator Logs", diagLogs)
+                                    context.toast("Copied logs")
+                                },
+                                enabled = diagLogs.isNotBlank(),
+                            ) {
+                                Text("Copy")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    translationDiagnostics.clear()
+                                    showLogsDialog = false
+                                },
+                            ) {
+                                Text("Clear")
+                            }
+                        },
+                    )
+                }
+            }
     }
 }

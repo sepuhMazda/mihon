@@ -209,3 +209,9 @@ data class RemoteTranslatedChapterRequest(
 data class RemoteTranslatedChaptersManifest(
     val languages: Map<String, Map<String, Map<String, List<String>>>> = emptyMap(),
 )
+
+@Serializable
+data class RemoteTranslateClientLogRequest(
+    val level: String,
+    val message: String,
+)

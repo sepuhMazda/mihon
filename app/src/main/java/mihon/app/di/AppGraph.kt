@@ -30,6 +30,7 @@ import eu.kanade.tachiyomi.data.library.MetadataUpdateWorker
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.translation.ChapterTranslationManager
+import eu.kanade.tachiyomi.data.translation.TranslationDiagnostics
 import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.data.updater.AppUpdateChecker
@@ -122,6 +123,7 @@ interface AppGraph : ViewModelGraph {
     val remoteLibrarySyncManager: RemoteLibrarySyncManager
     val translationRepository: TranslationRepository
     val translationIndexCache: TranslationIndexCache
+    val translationDiagnostics: TranslationDiagnostics
     val chapterTranslationManager: ChapterTranslationManager
 
     val json: Json

@@ -44,6 +44,7 @@ class TranslationRepository(
     private val remoteStorageClient: RemoteStorageClient,
     private val ocrEngine: MangaOcrEngine,
     private val renderer: TranslationRenderer,
+    private val diagnostics: TranslationDiagnostics,
 ) {
 
     private val jsonCacheRoot = File(context.noBackupFilesDir, "translations_cache")
@@ -91,6 +92,7 @@ class TranslationRepository(
         val renderedFile = renderedFileFor(pageHash, targetLang)
 
         if (!force && renderedFile.exists() && renderedFile.length() > 0L) {
+            diagnostics.info("Repo", "Render cache HIT hash=${pageHash.take(10)} lang=$targetLang")
             return@withContext renderedFile
         }
 
@@ -101,6 +103,10 @@ class TranslationRepository(
 
         val translation = getOrTranslatePage(rawImageBytes, force = force)
         renderer.renderToFile(rawImageBytes, translation.blocks, renderedFile)
+        diagnostics.info(
+            "Repo",
+            "Rendered hash=${pageHash.take(10)} blocks=${translation.blocks.size} engine=${translation.engine}",
+        )
         renderedFile
     }
 
@@ -149,7 +155,9 @@ class TranslationRepository(
         force: Boolean,
     ): RemotePageTranslation {
         if (!remoteStoragePreferences.isConfiguredAndEnabled()) {
-            throw IOException("Remote NAS server must be enabled and configured for translation")
+            val err = IOException("Remote NAS server must be enabled and configured for translation")
+            diagnostics.error("Repo", "Remote NAS not configured/enabled", err, sendToServer = false)
+            throw err
         }
 
         if (force) {
@@ -158,14 +166,25 @@ class TranslationRepository(
             // Tier 2: Check persistent cache on Jetson Nano / NAS first (zero 9Router API call).
             val remoteCached = runCatching {
                 remoteStorageClient.getCachedTranslation(pageHash, targetLang)
+            }.onFailure { e ->
+                diagnostics.warn("Repo", "Jetson cache check failed hash=${pageHash.take(10)}", e, sendToServer = false)
             }.getOrNull()
             if (remoteCached != null) {
+                diagnostics.info(
+                    "Repo",
+                    "Jetson cache HIT hash=${pageHash.take(10)} blocks=${remoteCached.blocks.size}",
+                )
                 return remoteCached
             }
         }
 
         val sourceScript = translationPreferences.sourceScript.get()
         val engineMode = translationPreferences.engineMode.get()
+        diagnostics.info(
+            "Repo",
+            "Live translate start hash=${pageHash.take(10)} mode=$engineMode script=$sourceScript lang=$targetLang",
+            sendToServer = true,
+        )
 
         // Mode B (optional): Server Vision via 9Router with automatic fallback to Mode A on refusal/error.
         if (engineMode == TranslationPreferences.MODE_VISION_FALLBACK) {
@@ -181,13 +200,17 @@ class TranslationRepository(
                     ),
                 )
             }.getOrElse { e ->
-                logcat(LogPriority.WARN, e) { "Vision translation failed; falling back to on-device OCR" }
+                diagnostics.warn("Repo", "Vision request error; falling back to OCR", e)
                 RemoteVisionResult.NeedsOcrFallback(e.message.orEmpty())
             }
             when (visionResult) {
                 is RemoteVisionResult.Success -> return visionResult.translation
                 is RemoteVisionResult.NeedsOcrFallback -> {
-                    logcat(LogPriority.INFO) { "Vision fallback to ML Kit OCR: ${visionResult.reason}" }
+                    diagnostics.info(
+                        "Repo",
+                        "Vision fallback to ML Kit OCR: ${visionResult.reason}",
+                        sendToServer = true,
+                    )
                 }
             }
         }
@@ -196,9 +219,13 @@ class TranslationRepository(
         val bitmap = PageBitmapDecoder.decode(rawImageBytes, mutable = false)
         val blocks = try {
             ocrEngine.extractBlocks(bitmap, sourceScript)
+        } catch (e: Throwable) {
+            diagnostics.error("OCR", "ML Kit OCR failed (${bitmap.width}x${bitmap.height})", e)
+            throw e
         } finally {
             bitmap.recycle()
         }
+        diagnostics.info("OCR", "Extracted ${blocks.size} bubbles hash=${pageHash.take(10)}", sendToServer = true)
 
         return remoteStorageClient.translateBlocks(
             RemoteTranslateBlocksRequest(

@@ -33,6 +33,7 @@ import eu.kanade.tachiyomi.data.download.remote.RemoteTranslationBlock
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
+import eu.kanade.tachiyomi.data.translation.TranslationDiagnostics
 import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.data.translation.TranslationRepository
 import eu.kanade.tachiyomi.source.Source
@@ -135,6 +136,7 @@ class ReaderViewModel(
     val translationPreferences: TranslationPreferences,
     private val translationRepository: TranslationRepository,
     private val translationIndexCache: TranslationIndexCache,
+    private val translationDiagnostics: TranslationDiagnostics,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -371,6 +373,7 @@ class ReaderViewModel(
                     translationPreferences,
                     translationRepository,
                     translationIndexCache,
+                    translationDiagnostics,
                     onTranslationError = { err ->
                         val msg = err.message?.take(120) ?: err::class.java.simpleName
                         eventChannel.trySend(Event.TranslationMessage("Translate failed: $msg"))
@@ -910,6 +913,11 @@ class ReaderViewModel(
 
     fun toggleTranslation(): Boolean {
         val enabled = translationPreferences.enabled.toggle()
+        translationDiagnostics.info(
+            "Reader",
+            "Toggle translate -> $enabled (page=${state.value.currentPage}, manga='${manga?.title}', ch='${state.value.currentChapter?.chapter?.name}')",
+            sendToServer = true,
+        )
         reloadCurrentChapterForTranslation()
         return enabled
     }

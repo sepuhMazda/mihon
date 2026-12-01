@@ -390,7 +390,7 @@ class ReaderActivity : BaseActivity() {
                     }
                     is ReaderViewModel.Event.TranslationMessage -> {
                         menuToggleToast?.cancel()
-                        menuToggleToast = toast(event.message)
+                        menuToggleToast = toast(event.message, Toast.LENGTH_LONG)
                     }
                     ReaderViewModel.Event.PageChanged -> {
                         displayRefreshHost.flash()

@@ -72,6 +72,7 @@ class ChapterTranslationManager(
     private val remoteStoragePreferences: RemoteStoragePreferences,
     private val translationRepository: TranslationRepository,
     private val translationIndexCache: TranslationIndexCache,
+    private val diagnostics: TranslationDiagnostics,
 ) {
 
     private val mutex = Mutex()
@@ -82,12 +83,14 @@ class ChapterTranslationManager(
     fun translateChapters(manga: Manga, chapters: List<Chapter>): Boolean {
         if (chapters.isEmpty()) return false
         if (!remoteStoragePreferences.isConfiguredAndEnabled()) {
+            diagnostics.error("Batch", "Remote NAS not configured/enabled", sendToServer = false)
             showComplete(
                 title = "Translation unavailable",
                 content = "Enable & configure Remote NAS server in Settings first",
             )
             return false
         }
+        diagnostics.info("Batch", "Queued ${chapters.size} chapters for '${manga.title}'", sendToServer = true)
 
         // Register all requested chapters immediately so queued indicators appear in UI right away.
         _activeChapters.update { current ->
@@ -155,9 +158,7 @@ class ChapterTranslationManager(
                                 if (e is CancellationException) throw e
                                 failedPages++
                                 lastErrorMessage = e.message ?: e::class.java.simpleName
-                                logcat(LogPriority.WARN, e) {
-                                    "Failed to translate ${chapter.name} page ${idx + 1}"
-                                }
+                                diagnostics.warn("Batch", "${chapter.name} page ${idx + 1} failed", e)
                             }
                             _activeChapters.update { current ->
                                 current + (
@@ -185,7 +186,7 @@ class ChapterTranslationManager(
                     } catch (e: Throwable) {
                         if (e is CancellationException) throw e
                         lastErrorMessage = e.message ?: e::class.java.simpleName
-                        logcat(LogPriority.ERROR, e) { "Chapter translation failed for ${chapter.name}" }
+                        diagnostics.error("Batch", "Chapter '${chapter.name}' failed", e)
                     } finally {
                         loader?.recycle()
                         _activeChapters.update { it - chapter.id }
