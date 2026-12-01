@@ -614,3 +614,114 @@ func TestTranslationCachingAndFallback(t *testing.T) {
 		t.Fatalf("unexpected translated chapter manifest: %#v", chManifest)
 	}
 }
+
+func TestTranslateRemoteConfigModelsAndTestEndpoint(t *testing.T) {
+	mock9Router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/models" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]string{
+					{"id": "ag/model-b", "owned_by": "9router"},
+					{"id": "ag/model-a", "owned_by": "9router"},
+				},
+			})
+			return
+		}
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req["model"] == "ag/dead-model" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"model not found"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{
+					"finish_reason": "stop",
+					"message": map[string]string{
+						"content": `{"translations":[{"i":0,"t":"Selamat pagi! Apa kabar?"}]}`,
+					},
+				},
+			},
+		})
+	}))
+	defer mock9Router.Close()
+
+	tmp := t.TempDir()
+	store, _ := storage.NewLocalStore(filepath.Join(tmp, "nas"))
+	idx, _ := index.Open(filepath.Join(tmp, "index.db"))
+	defer idx.Close()
+	rc, _ := cache.NewChapterCache(filepath.Join(tmp, "cache"), 4<<20)
+	tStore, err := translate.OpenStore(filepath.Join(tmp, "translations.db"), filepath.Join(tmp, "work"), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tStore.Close()
+
+	svc := translate.NewService(translate.Config{
+		BaseURL:        mock9Router.URL,
+		APIKey:         "sk-initial-key-9999",
+		TextModel:      "ag/default",
+		ConfigFilePath: filepath.Join(tmp, "translator_config.json"),
+	}, tStore)
+
+	const token = "tok"
+	srv, _ := NewServer(token, 10<<20, store, idx, rc, nil, svc)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// 1. GET /api/v1/translate/models
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/translate/models", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var modelsResp translate.ModelsResponse
+	_ = json.NewDecoder(resp.Body).Decode(&modelsResp)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(modelsResp.Models) != 2 || modelsResp.Models[0].ID != "ag/model-a" {
+		t.Fatalf("unexpected /models response: status=%d resp=%+v", resp.StatusCode, modelsResp)
+	}
+
+	// 2. PUT /api/v1/translate/config with broken primary + working fallback
+	putBody := `{"text_model":"ag/dead-model","text_fallback_models":["ag/model-a"],"timeout_sec":45}`
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/v1/translate/config", bytes.NewBufferString(putBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfgView translate.ConfigView
+	_ = json.NewDecoder(resp.Body).Decode(&cfgView)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !cfgView.UsingOverride || cfgView.TextModel != "ag/dead-model" || cfgView.APIKeyMasked != "sk-i...9999" {
+		t.Fatalf("unexpected PUT /config response: status=%d view=%+v", resp.StatusCode, cfgView)
+	}
+
+	// 3. POST /api/v1/translate/test fails over to ag/model-a
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/translate/test", bytes.NewBufferString(`{"target_lang":"id"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var testRes translate.TestResponse
+	_ = json.NewDecoder(resp.Body).Decode(&testRes)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !testRes.OK || !testRes.FallbackUsed || testRes.ModelUsed != "ag/model-a" {
+		t.Fatalf("unexpected POST /test response: status=%d res=%+v", resp.StatusCode, testRes)
+	}
+
+	// 4. DELETE /api/v1/translate/config resets back to env default
+	req, _ = http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/translate/config", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&cfgView)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || cfgView.UsingOverride || cfgView.TextModel != "ag/default" {
+		t.Fatalf("unexpected DELETE /config response: status=%d view=%+v", resp.StatusCode, cfgView)
+	}
+}

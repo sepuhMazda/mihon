@@ -23,7 +23,7 @@ import (
 	"mihon-nas-server/internal/translate"
 )
 
-const ServerVersion = "1.5.1"
+const ServerVersion = "1.6.0"
 
 type Server struct {
 	apiToken       string
@@ -74,6 +74,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/sync/library/meta", s.withAuth(s.handleSyncLibraryMeta))
 	s.mux.HandleFunc("/api/v1/sync/library", s.withAuth(s.handleSyncLibrary))
 	s.mux.HandleFunc("/api/v1/translate/status", s.withAuth(s.handleTranslateStatus))
+	s.mux.HandleFunc("/api/v1/translate/config", s.withAuth(s.handleTranslateConfig))
+	s.mux.HandleFunc("/api/v1/translate/models", s.withAuth(s.handleTranslateModels))
+	s.mux.HandleFunc("/api/v1/translate/test", s.withAuth(s.handleTranslateTest))
 	s.mux.HandleFunc("/api/v1/translate/page", s.withAuth(s.handleTranslatePage))
 	s.mux.HandleFunc("/api/v1/translate/blocks", s.withAuth(s.handleTranslateBlocks))
 	s.mux.HandleFunc("/api/v1/translate/vision", s.withAuth(s.handleTranslateVision))
@@ -778,6 +781,78 @@ func (s *Server) handleTranslateClientLog(w http.ResponseWriter, r *http.Request
 	}
 	log.Printf("client-translate [%s]: %s", strings.ToUpper(strings.TrimSpace(payload.Level)), strings.TrimSpace(payload.Message))
 	writeJSON(w, http.StatusOK, map[string]any{"logged": true})
+}
+
+func (s *Server) handleTranslateConfig(w http.ResponseWriter, r *http.Request) {
+	if s.translator == nil {
+		writeError(w, http.StatusServiceUnavailable, "translator unavailable")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.translator.GetConfigView())
+	case http.MethodPut:
+		var req translate.ConfigUpdateRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json payload: "+err.Error())
+			return
+		}
+		view, err := s.translator.UpdateConfig(req)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		log.Printf("translate config UPDATED base_url=%s text=%s fallbacks=%d vision=%s timeout=%ds",
+			view.BaseURL, view.TextModel, len(view.TextFallbackModels), view.VisionModel, view.TimeoutSec)
+		writeJSON(w, http.StatusOK, view)
+	case http.MethodDelete:
+		view, err := s.translator.ResetConfig()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		log.Printf("translate config RESET to env defaults text=%s", view.TextModel)
+		writeJSON(w, http.StatusOK, view)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleTranslateModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.translator == nil {
+		writeError(w, http.StatusServiceUnavailable, "translator unavailable")
+		return
+	}
+	models, err := s.translator.ListModels(r.Context())
+	if err != nil {
+		log.Printf("translate models fetch FAILED: %v", err)
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, models)
+}
+
+func (s *Server) handleTranslateTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.translator == nil {
+		writeError(w, http.StatusServiceUnavailable, "translator unavailable")
+		return
+	}
+	var req translate.TestRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
+	}
+	res := s.translator.TestTranslation(r.Context(), req)
+	log.Printf("translate test ok=%v model=%s fallback=%v latency=%dms err=%s",
+		res.OK, res.ModelUsed, res.FallbackUsed, res.LatencyMs, res.Error)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func minInt(a, b int) int {

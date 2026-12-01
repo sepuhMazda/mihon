@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -69,11 +70,14 @@ func main() {
 	defer func() { _ = transStore.Close() }()
 
 	translator := translate.NewService(translate.Config{
-		BaseURL:     cfg.LLMBaseURL,
-		APIKey:      cfg.LLMAPIKey,
-		TextModel:   cfg.LLMTextModel,
-		VisionModel: cfg.LLMVisionModel,
-		Timeout:     cfg.LLMTimeout,
+		BaseURL:              cfg.LLMBaseURL,
+		APIKey:               cfg.LLMAPIKey,
+		TextModel:            cfg.LLMTextModel,
+		TextFallbackModels:   cfg.LLMTextFallbackModels,
+		VisionModel:          cfg.LLMVisionModel,
+		VisionFallbackModels: cfg.LLMVisionFallbackModels,
+		Timeout:              cfg.LLMTimeout,
+		ConfigFilePath:       filepath.Join(filepath.Dir(cfg.TranslationDBPath), "translator_config.json"),
 	}, transStore)
 
 	handler, err := api.NewServer(

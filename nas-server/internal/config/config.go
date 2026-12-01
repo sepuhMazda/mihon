@@ -29,11 +29,13 @@ type Config struct {
 	SMBDialTimeout    time.Duration
 	SMBOpTimeout      time.Duration
 	MaxConcurrentSMB  int
-	LLMBaseURL        string
-	LLMAPIKey         string
-	LLMTextModel      string
-	LLMVisionModel    string
-	LLMTimeout        time.Duration
+	LLMBaseURL              string
+	LLMAPIKey               string
+	LLMTextModel            string
+	LLMTextFallbackModels   []string
+	LLMVisionModel          string
+	LLMVisionFallbackModels []string
+	LLMTimeout              time.Duration
 }
 
 func LoadFromEnv() (Config, error) {
@@ -58,11 +60,13 @@ func LoadFromEnv() (Config, error) {
 		SMBDialTimeout:    time.Duration(envIntOrDefault("SMB_DIAL_TIMEOUT_SEC", 5)) * time.Second,
 		SMBOpTimeout:      time.Duration(envIntOrDefault("SMB_OP_TIMEOUT_SEC", 60)) * time.Second,
 		MaxConcurrentSMB:  envIntOrDefault("MAX_CONCURRENT_SMB", 2),
-		LLMBaseURL:        strings.TrimRight(envOrDefault("LLM_BASE_URL", "http://100.104.112.122:20128/v1"), "/"),
-		LLMAPIKey:         strings.TrimSpace(os.Getenv("LLM_API_KEY")),
-		LLMTextModel:      strings.TrimSpace(os.Getenv("LLM_TEXT_MODEL")),
-		LLMVisionModel:    strings.TrimSpace(os.Getenv("LLM_VISION_MODEL")),
-		LLMTimeout:        time.Duration(envIntOrDefault("LLM_TIMEOUT_SEC", 90)) * time.Second,
+		LLMBaseURL:              strings.TrimRight(envOrDefault("LLM_BASE_URL", "http://100.104.112.122:20128/v1"), "/"),
+		LLMAPIKey:               strings.TrimSpace(os.Getenv("LLM_API_KEY")),
+		LLMTextModel:            strings.TrimSpace(os.Getenv("LLM_TEXT_MODEL")),
+		LLMTextFallbackModels:   envCSV("LLM_TEXT_FALLBACK_MODELS"),
+		LLMVisionModel:          strings.TrimSpace(os.Getenv("LLM_VISION_MODEL")),
+		LLMVisionFallbackModels: envCSV("LLM_VISION_FALLBACK_MODELS"),
+		LLMTimeout:              time.Duration(envIntOrDefault("LLM_TIMEOUT_SEC", 90)) * time.Second,
 	}
 
 	if cfg.APIToken == "" {
@@ -111,4 +115,19 @@ func envInt64OrDefault(key string, def int64) int64 {
 		return def
 	}
 	return v
+}
+
+func envCSV(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
