@@ -14,6 +14,7 @@ import eu.kanade.presentation.more.settings.screen.SettingsRemoteStorageScreen
 import eu.kanade.presentation.more.settings.screen.SettingsSearchScreen
 import eu.kanade.presentation.more.settings.screen.SettingsSecurityScreen
 import eu.kanade.presentation.more.settings.screen.SettingsTrackingScreen
+import eu.kanade.presentation.more.settings.screen.SettingsTranslatorScreen
 import eu.kanade.presentation.more.settings.screen.about.AboutScreen
 import eu.kanade.presentation.more.settings.screen.about.OpenSourceLicensesScreen
 import eu.kanade.presentation.more.settings.screen.advanced.ClearDatabaseScreen
@@ -197,6 +198,9 @@ fun EntryProviderScope<NavKey>.appEntries() {
     }
     entry<SettingsRemoteStorageScreen> {
         SettingsRemoteStorageScreen.Content()
+    }
+    entry<SettingsTranslatorScreen> {
+        SettingsTranslatorScreen.Content()
     }
     entry<SettingsDownloadScreen> {
         SettingsDownloadScreen.Content()

@@ -122,16 +122,120 @@ data class RemoteSyncMetaResponse(
 )
 
 @Serializable
+data class RemoteTranslateModelCooldown(
+    val model: String = "",
+    val reason: String = "",
+    @SerialName("retry_in_sec")
+    val retryInSec: Int = 0,
+)
+
+@Serializable
 data class RemoteTranslateStatusResponse(
     val enabled: Boolean = false,
     @SerialName("base_url")
     val baseUrl: String = "",
     @SerialName("text_model")
     val textModel: String = "",
+    @SerialName("text_fallback_models")
+    val textFallbackModels: List<String> = emptyList(),
     @SerialName("vision_model")
     val visionModel: String = "",
+    @SerialName("vision_fallback_models")
+    val visionFallbackModels: List<String> = emptyList(),
+    @SerialName("timeout_sec")
+    val timeoutSec: Int = 90,
+    @SerialName("using_override")
+    val usingOverride: Boolean = false,
+    val cooldowns: List<RemoteTranslateModelCooldown> = emptyList(),
     @SerialName("cached_pages")
     val cachedPages: Int = 0,
+)
+
+@Serializable
+data class RemoteTranslateConfigResponse(
+    val enabled: Boolean = false,
+    @SerialName("base_url")
+    val baseUrl: String = "",
+    @SerialName("api_key_configured")
+    val apiKeyConfigured: Boolean = false,
+    @SerialName("api_key_masked")
+    val apiKeyMasked: String = "",
+    @SerialName("text_model")
+    val textModel: String = "",
+    @SerialName("text_fallback_models")
+    val textFallbackModels: List<String> = emptyList(),
+    @SerialName("vision_model")
+    val visionModel: String = "",
+    @SerialName("vision_fallback_models")
+    val visionFallbackModels: List<String> = emptyList(),
+    @SerialName("timeout_sec")
+    val timeoutSec: Int = 90,
+    @SerialName("using_override")
+    val usingOverride: Boolean = false,
+    val cooldowns: List<RemoteTranslateModelCooldown> = emptyList(),
+)
+
+@Serializable
+data class RemoteTranslateConfigUpdateRequest(
+    @SerialName("base_url")
+    val baseUrl: String? = null,
+    @SerialName("api_key")
+    val apiKey: String? = null,
+    @SerialName("text_model")
+    val textModel: String? = null,
+    @SerialName("text_fallback_models")
+    val textFallbackModels: List<String>? = null,
+    @SerialName("vision_model")
+    val visionModel: String? = null,
+    @SerialName("vision_fallback_models")
+    val visionFallbackModels: List<String>? = null,
+    @SerialName("timeout_sec")
+    val timeoutSec: Int? = null,
+)
+
+@Serializable
+data class RemoteTranslateModelInfo(
+    val id: String,
+    @SerialName("owned_by")
+    val ownedBy: String = "",
+)
+
+@Serializable
+data class RemoteTranslateModelsResponse(
+    @SerialName("base_url")
+    val baseUrl: String = "",
+    val models: List<RemoteTranslateModelInfo> = emptyList(),
+)
+
+@Serializable
+data class RemoteTranslateTestRequest(
+    @SerialName("target_lang")
+    val targetLang: String = "id",
+    val model: String = "",
+)
+
+@Serializable
+data class RemoteTranslateAttempt(
+    val model: String = "",
+    val ok: Boolean = false,
+    val error: String = "",
+)
+
+@Serializable
+data class RemoteTranslateTestResponse(
+    val ok: Boolean = false,
+    @SerialName("model_used")
+    val modelUsed: String = "",
+    @SerialName("fallback_used")
+    val fallbackUsed: Boolean = false,
+    @SerialName("sample_original")
+    val sampleOriginal: String = "",
+    @SerialName("sample_translated")
+    val sampleTranslated: String = "",
+    @SerialName("latency_ms")
+    val latencyMs: Long = 0L,
+    val error: String = "",
+    val attempts: List<RemoteTranslateAttempt> = emptyList(),
 )
 
 @Serializable

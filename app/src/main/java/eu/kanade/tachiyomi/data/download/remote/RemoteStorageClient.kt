@@ -344,6 +344,95 @@ class RemoteStorageClient(
         }
     }
 
+    suspend fun getTranslateConfig(): Result<RemoteTranslateConfigResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val req = requestBuilder(baseUrl, "/api/v1/translate/config").get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Translate config HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemoteTranslateConfigResponse>(respBody)
+                }
+            }
+        }
+    }
+
+    suspend fun updateTranslateConfig(
+        payload: RemoteTranslateConfigUpdateRequest,
+    ): Result<RemoteTranslateConfigResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val body = json.encodeToString(RemoteTranslateConfigUpdateRequest.serializer(), payload)
+                    .toRequestBody(JSON_MEDIA_TYPE)
+                val req = requestBuilder(baseUrl, "/api/v1/translate/config").put(body).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Update translate config HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemoteTranslateConfigResponse>(respBody)
+                }
+            }
+        }
+    }
+
+    suspend fun resetTranslateConfig(): Result<RemoteTranslateConfigResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val req = requestBuilder(baseUrl, "/api/v1/translate/config").delete().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Reset translate config HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemoteTranslateConfigResponse>(respBody)
+                }
+            }
+        }
+    }
+
+    suspend fun getTranslateModels(): Result<RemoteTranslateModelsResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val req = requestBuilder(baseUrl, "/api/v1/translate/models").get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Translate models HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemoteTranslateModelsResponse>(respBody)
+                }
+            }
+        }
+    }
+
+    suspend fun testTranslate(
+        targetLang: String = "id",
+        model: String = "",
+    ): Result<RemoteTranslateTestResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val testHttp = httpClient.newBuilder()
+                    .readTimeout(180, TimeUnit.SECONDS)
+                    .build()
+                val body = json.encodeToString(
+                    RemoteTranslateTestRequest.serializer(),
+                    RemoteTranslateTestRequest(targetLang = targetLang, model = model),
+                ).toRequestBody(JSON_MEDIA_TYPE)
+                val req = requestBuilder(baseUrl, "/api/v1/translate/test").post(body).build()
+                testHttp.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Translate test HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemoteTranslateTestResponse>(respBody)
+                }
+            }
+        }
+    }
+
     suspend fun getCachedTranslation(pageHash: String, targetLang: String): RemotePageTranslation? =
         withContext(Dispatchers.IO) {
             executeWithFailover { baseUrl, httpClient ->
@@ -392,7 +481,7 @@ class RemoteStorageClient(
         withContext(Dispatchers.IO) {
             executeWithFailover { baseUrl, httpClient ->
                 val translateHttp = httpClient.newBuilder()
-                    .readTimeout(100, TimeUnit.SECONDS)
+                    .readTimeout(180, TimeUnit.SECONDS)
                     .build()
                 val body = json.encodeToString(RemoteTranslateBlocksRequest.serializer(), payload)
                     .toRequestBody(JSON_MEDIA_TYPE)
@@ -411,7 +500,7 @@ class RemoteStorageClient(
         withContext(Dispatchers.IO) {
             executeWithFailover { baseUrl, httpClient ->
                 val translateHttp = httpClient.newBuilder()
-                    .readTimeout(100, TimeUnit.SECONDS)
+                    .readTimeout(180, TimeUnit.SECONDS)
                     .build()
                 val body = json.encodeToString(RemoteTranslateVisionRequest.serializer(), payload)
                     .toRequestBody(JSON_MEDIA_TYPE)

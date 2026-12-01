@@ -1116,6 +1116,8 @@
     <string name="pref_remote_storage_sync_push_summary">Upload this device's library, bookmarks, progress, and extension repos to NAS</string>
     <string name="pref_remote_storage_server_fetch">Server-side download (Jetson)</string>
     <string name="pref_remote_storage_server_fetch_summary">Let the Jetson Nano download images directly to NAS and fall back to this device if blocked</string>
+    <string name="pref_category_ai_translator">AI Translator</string>
+    <string name="pref_ai_translator_summary">9Router models, auto-fallback &amp; reader OCR</string>
     <string name="pref_translate_group">Auto-translate (Jetson / 9Router)</string>
     <string name="pref_translate_status">Translator server status</string>
     <string name="pref_translate_status_summary">Configured server-side on Jetson Nano (9Router)</string>
