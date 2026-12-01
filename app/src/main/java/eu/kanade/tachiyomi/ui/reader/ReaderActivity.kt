@@ -325,6 +325,7 @@ class ReaderActivity : BaseActivity() {
                         pageNumber = dialog.pageNumber,
                         blocks = dialog.blocks,
                         isLoading = dialog.isLoading,
+                        isSaving = dialog.isSaving,
                         error = dialog.error,
                         onDismissRequest = onDismissRequest,
                         onSave = { updated ->

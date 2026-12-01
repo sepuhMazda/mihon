@@ -42,7 +42,9 @@ import mihon.data.cache.ChapterCache
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.model.StubSource
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.RemoteStoragePreferences
 import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.io.Format
 
@@ -67,6 +69,7 @@ class ChapterTranslationManager(
     private val downloadManager: DownloadManager,
     private val downloadProvider: DownloadProvider,
     private val chapterCache: ChapterCache,
+    private val remoteStoragePreferences: RemoteStoragePreferences,
     private val translationRepository: TranslationRepository,
     private val translationIndexCache: TranslationIndexCache,
 ) {
@@ -76,8 +79,15 @@ class ChapterTranslationManager(
     private val _activeChapters = MutableStateFlow<Map<Long, ChapterTranslationProgress>>(emptyMap())
     val activeChapters: StateFlow<Map<Long, ChapterTranslationProgress>> = _activeChapters.asStateFlow()
 
-    fun translateChapters(manga: Manga, chapters: List<Chapter>) {
-        if (chapters.isEmpty()) return
+    fun translateChapters(manga: Manga, chapters: List<Chapter>): Boolean {
+        if (chapters.isEmpty()) return false
+        if (!remoteStoragePreferences.isConfiguredAndEnabled()) {
+            showComplete(
+                title = "Translation unavailable",
+                content = "Enable & configure Remote NAS server in Settings first",
+            )
+            return false
+        }
 
         // Register all requested chapters immediately so queued indicators appear in UI right away.
         _activeChapters.update { current ->
@@ -188,6 +198,8 @@ class ChapterTranslationManager(
                         append(" ($failedPages pages failed")
                         lastErrorMessage?.take(80)?.let { append(": $it") }
                         append(")")
+                    } else if (translatedChapters < chapters.size && lastErrorMessage != null) {
+                        append(" (${lastErrorMessage.take(80)})")
                     }
                 }
                 showComplete(
@@ -196,6 +208,7 @@ class ChapterTranslationManager(
                 )
             }
         }
+        return true
     }
 
     private suspend fun createPageLoader(
@@ -238,6 +251,7 @@ class ChapterTranslationManager(
                 }
             }
             source is HttpSource -> HttpPageLoader(chapter, source, chapterCache, appScope) { false }
+            source is StubSource -> error("Extension for $source is not installed and chapter not on NAS")
             else -> error("Unsupported source for translation")
         }
     }

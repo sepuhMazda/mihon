@@ -19,11 +19,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,6 +35,7 @@ fun TranslationEditorDialog(
     pageNumber: Int,
     blocks: List<RemoteTranslationBlock>,
     isLoading: Boolean,
+    isSaving: Boolean,
     error: String?,
     onDismissRequest: () -> Unit,
     onSave: (List<RemoteTranslationBlock>) -> Unit,
@@ -46,7 +44,6 @@ fun TranslationEditorDialog(
     val editableBlocks = remember(blocks) {
         mutableStateListOf<RemoteTranslationBlock>().apply { addAll(blocks) }
     }
-    var isSaving by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismissRequest() },
@@ -65,10 +62,7 @@ fun TranslationEditorDialog(
                 )
                 if (!isLoading) {
                     IconButton(
-                        onClick = {
-                            isSaving = true
-                            onRetranslate()
-                        },
+                        onClick = onRetranslate,
                         enabled = !isSaving,
                     ) {
                         Icon(
@@ -163,10 +157,7 @@ fun TranslationEditorDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    isSaving = true
-                    onSave(editableBlocks.toList())
-                },
+                onClick = { onSave(editableBlocks.toList()) },
                 enabled = !isLoading && !isSaving && error == null,
             ) {
                 Text(if (isSaving) "Saving..." else "Save")

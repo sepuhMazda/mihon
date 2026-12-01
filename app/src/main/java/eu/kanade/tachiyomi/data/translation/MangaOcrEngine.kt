@@ -157,10 +157,19 @@ class MangaOcrEngine {
                 }
             }
 
-            // Order lines top-to-bottom (or right-to-left if vertical bubble) before joining.
-            val orderedText = group
-                .sortedWith(compareBy<RawBubble> { it.rect.top / 20 }.thenBy { it.rect.left })
-                .joinToString(" ") { it.text }
+            // Vertical CJK columns read right-to-left; horizontal lines read top-to-bottom, left-to-right.
+            val verticalCjk = group.count {
+                it.rect.height() > it.rect.width() * 1.15f && it.text.any(::isCjkChar)
+            }
+            val orderedText = if (verticalCjk * 2 >= group.size) {
+                group.sortedWith(
+                    compareByDescending<RawBubble> { it.rect.centerX() / 24 }.thenBy { it.rect.top },
+                )
+            } else {
+                group.sortedWith(
+                    compareBy<RawBubble> { it.rect.top / 20 }.thenBy { it.rect.left },
+                )
+            }.joinToString(" ") { it.text }
             merged += RawBubble(rect = currentRect, text = orderedText)
         }
 

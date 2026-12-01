@@ -170,9 +170,15 @@ fun MangaScreen(
         onMarkPreviousAsReadClicked = viewModel::markPreviousChapterRead,
         onMultiDeleteClicked = viewModel::showDeleteChapterDialog,
         onMultiTranslateClicked = { chapters ->
-            context.appGraph.chapterTranslationManager.translateChapters(successState.manga, chapters)
+            val started = context.appGraph.chapterTranslationManager.translateChapters(successState.manga, chapters)
             viewModel.toggleAllSelection(false)
-            context.toast("Translating ${chapters.size} chapter(s) in background...")
+            context.toast(
+                if (started) {
+                    "Translating ${chapters.size} chapter(s) in background..."
+                } else {
+                    "Configure Remote NAS server in Settings first"
+                },
+            )
         },
         onChapterSwipe = viewModel::chapterSwipe,
         onChapterSelected = viewModel::toggleSelection,

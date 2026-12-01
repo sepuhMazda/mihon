@@ -483,7 +483,7 @@ class ReaderViewModel(
             if (!canLoadAhead()) return@launch
             val current = chapters.currChapter
             // Only online pages load in the background; other loaders load a page once it's shown
-            if (current.pageLoader is HttpPageLoader) {
+            if (current.pageLoader?.isLocal == false) {
                 current.pages.orEmpty().forEach { page ->
                     page.statusFlow.first { it == Page.State.Ready || it is Page.State.Error }
                 }
@@ -925,7 +925,14 @@ class ReaderViewModel(
             val freshChapter = ReaderChapter(curr.chapter).apply {
                 requestedPage = currentPageIdx
             }
-            chapterList = chapterList.toMutableList().apply { set(pos, freshChapter) }
+            // Replace any previously loaded adjacent chapters so they rebind to the new translation state.
+            chapterList = chapterList.mapIndexed { idx, rc ->
+                when {
+                    idx == pos -> freshChapter
+                    rc.pageLoader != null || rc.state !is ReaderChapter.State.Wait -> ReaderChapter(rc.chapter)
+                    else -> rc
+                }
+            }
             try {
                 val newChapters = loadChapter(loader, freshChapter)
                 // Always recreate viewer because ViewerChapters/ReaderChapter equality compares only loadedChapter.
@@ -994,6 +1001,7 @@ class ReaderViewModel(
             closeDialog()
             return
         }
+        setTranslationEditorSaving(true)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 translationRepository.saveManualEdit(rawBytes, updatedBlocks)
@@ -1015,6 +1023,7 @@ class ReaderViewModel(
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 logcat(LogPriority.ERROR, e) { "Failed to save edited translation" }
+                setTranslationEditorSaving(false)
                 eventChannel.trySend(
                     Event.TranslationMessage("Save failed: ${e.message ?: e::class.java.simpleName}"),
                 )
@@ -1025,6 +1034,7 @@ class ReaderViewModel(
     fun retranslateCurrentPage() {
         val curr = state.value.currentChapter ?: return
         val pageIndex = (state.value.currentPage - 1).coerceAtLeast(0)
+        setTranslationEditorSaving(true)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val rawBytes = readOriginalBytesForPage(curr, pageIndex)
@@ -1035,10 +1045,18 @@ class ReaderViewModel(
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 logcat(LogPriority.ERROR, e) { "Failed to re-translate page" }
+                setTranslationEditorSaving(false)
                 eventChannel.trySend(
                     Event.TranslationMessage("Re-translate failed: ${e.message ?: e::class.java.simpleName}"),
                 )
             }
+        }
+    }
+
+    private fun setTranslationEditorSaving(saving: Boolean) {
+        mutableState.update { st ->
+            val currentDialog = st.dialog as? Dialog.TranslationEditor ?: return@update st
+            st.copy(dialog = currentDialog.copy(isSaving = saving))
         }
     }
 
@@ -1274,6 +1292,7 @@ class ReaderViewModel(
             val rawBytes: ByteArray,
             val blocks: List<RemoteTranslationBlock>,
             val isLoading: Boolean = false,
+            val isSaving: Boolean = false,
             val error: String? = null,
         ) : Dialog
     }

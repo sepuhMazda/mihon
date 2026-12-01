@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import java.io.ByteArrayInputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -98,9 +99,20 @@ internal class TranslatingPageLoader(
     suspend fun readOriginalPageBytes(pageIndex: Int): ByteArray = withContext(Dispatchers.IO) {
         val rawPage = delegatePages[pageIndex]
             ?: throw IOException("Page $pageIndex is not loaded")
+        readRawBytesWithRetry(rawPage)
+    }
+
+    private suspend fun readRawBytesWithRetry(rawPage: ReaderPage): ByteArray {
         ensureRawPageReady(rawPage)
-        val streamFn = rawPage.stream ?: throw IOException("Original page stream unavailable")
-        streamFn().use { it.readBytes() }
+        val firstStreamFn = rawPage.stream ?: throw IOException("Original page stream unavailable")
+        return try {
+            firstStreamFn().use { it.readBytes() }
+        } catch (_: FileNotFoundException) {
+            delegate.retryPage(rawPage)
+            ensureRawPageReady(rawPage)
+            val retryStreamFn = rawPage.stream ?: throw IOException("Original page stream unavailable after retry")
+            retryStreamFn().use { it.readBytes() }
+        }
     }
 
     override fun recycle() {
@@ -145,15 +157,8 @@ internal class TranslatingPageLoader(
             uiPage.status = Page.State.DownloadImage
             uiPage.progress = 20
 
-            ensureRawPageReady(rawPage)
-
-            val rawStreamFn = rawPage.stream ?: run {
-                uiPage.status = Page.State.Error(IllegalStateException("Delegate stream unavailable"))
-                return
-            }
-
             uiPage.progress = 60
-            val rawBytes = rawStreamFn().use { it.readBytes() }
+            val rawBytes = readRawBytesWithRetry(rawPage)
 
             val renderedFile = try {
                 translationRepository.translateAndRenderToFile(rawBytes, force = force)

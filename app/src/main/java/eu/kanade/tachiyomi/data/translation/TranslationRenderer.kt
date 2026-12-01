@@ -53,10 +53,20 @@ class TranslationRenderer {
 
                 val padX = max(4f, w * 0.008f)
                 val padY = max(4f, h * 0.006f)
-                val left = (block.box[0].toFloat() * w - padX).coerceIn(0f, w)
+                var left = (block.box[0].toFloat() * w - padX).coerceIn(0f, w)
                 val top = (block.box[1].toFloat() * h - padY).coerceIn(0f, h)
-                val right = (block.box[2].toFloat() * w + padX).coerceIn(left + 8f, w)
+                var right = (block.box[2].toFloat() * w + padX).coerceIn(left + 8f, w)
                 val bottom = (block.box[3].toFloat() * h + padY).coerceIn(top + 8f, h)
+
+                // Narrow vertical CJK bubbles need wider horizontal breathing room for Latin words.
+                val boxW = right - left
+                val boxH = bottom - top
+                if (boxH > boxW * 1.4f && boxW < w * 0.16f) {
+                    val targetW = min(max(boxW * 1.55f, min(w * 0.14f, boxH * 0.65f)), w * 0.24f)
+                    val extra = (targetW - boxW) / 2f
+                    left = (left - extra).coerceIn(0f, w - 8f)
+                    right = (right + extra).coerceIn(left + 8f, w)
+                }
 
                 val rect = RectF(left, top, right, bottom)
                 val bgColor = parseColorOrDefault(block.bgColor, Color.WHITE)
@@ -104,14 +114,18 @@ class TranslationRenderer {
     }
 
     private fun findOptimalTextSize(text: String, paint: TextPaint, maxW: Int, maxH: Int): Float {
-        var low = 10f
-        var high = min(64f, maxH * 0.8f).coerceAtLeast(12f)
+        var low = 7f
+        var high = min(64f, maxH * 0.8f).coerceAtLeast(10f)
         var best = low
-        repeat(9) {
+        repeat(10) {
             val mid = (low + high) / 2f
             paint.textSize = mid
             val layout = buildStaticLayout(text, paint, maxW)
-            if (layout.height <= maxH) {
+            var maxLineW = 0f
+            for (i in 0 until layout.lineCount) {
+                maxLineW = max(maxLineW, layout.getLineWidth(i))
+            }
+            if (layout.height <= maxH && maxLineW <= maxW + 1f) {
                 best = mid
                 low = mid
             } else {
