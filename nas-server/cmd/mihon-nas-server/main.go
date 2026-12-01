@@ -80,6 +80,9 @@ func main() {
 		ConfigFilePath:       filepath.Join(filepath.Dir(cfg.TranslationDBPath), "translator_config.json"),
 	}, transStore)
 
+	translateJobs := translate.NewJobManager(translator, transStore)
+	defer translateJobs.Close()
+
 	handler, err := api.NewServer(
 		cfg.APIToken,
 		cfg.MaxUploadBytes,
@@ -88,6 +91,7 @@ func main() {
 		readCache,
 		fetchMgr,
 		translator,
+		translateJobs,
 	)
 	if err != nil {
 		log.Fatalf("api server init: %v", err)

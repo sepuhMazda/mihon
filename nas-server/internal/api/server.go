@@ -23,7 +23,7 @@ import (
 	"mihon-nas-server/internal/translate"
 )
 
-const ServerVersion = "1.6.1"
+const ServerVersion = "1.7.0"
 
 type Server struct {
 	apiToken       string
@@ -33,6 +33,7 @@ type Server struct {
 	readCache      *cache.ChapterCache
 	fetchMgr       *fetcher.Manager
 	translator     *translate.Service
+	translateJobs  *translate.JobManager
 	mux            *http.ServeMux
 }
 
@@ -44,7 +45,12 @@ func NewServer(
 	readCache *cache.ChapterCache,
 	fetchMgr *fetcher.Manager,
 	translator *translate.Service,
+	translateJobs ...*translate.JobManager,
 ) (*Server, error) {
+	var jobsMgr *translate.JobManager
+	if len(translateJobs) > 0 {
+		jobsMgr = translateJobs[0]
+	}
 	s := &Server{
 		apiToken:       apiToken,
 		maxUploadBytes: maxUploadBytes,
@@ -53,6 +59,7 @@ func NewServer(
 		readCache:      readCache,
 		fetchMgr:       fetchMgr,
 		translator:     translator,
+		translateJobs:  jobsMgr,
 		mux:            http.NewServeMux(),
 	}
 	s.routes()
@@ -82,6 +89,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/translate/vision", s.withAuth(s.handleTranslateVision))
 	s.mux.HandleFunc("/api/v1/translate/manifest", s.withAuth(s.handleTranslateManifest))
 	s.mux.HandleFunc("/api/v1/translate/chapter", s.withAuth(s.handleTranslateChapter))
+	s.mux.HandleFunc("/api/v1/translate/jobs/", s.withAuth(s.handleTranslateJobByID))
+	s.mux.HandleFunc("/api/v1/translate/jobs", s.withAuth(s.handleTranslateJobs))
 	s.mux.HandleFunc("/api/v1/translate/client-log", s.withAuth(s.handleTranslateClientLog))
 }
 
@@ -853,6 +862,79 @@ func (s *Server) handleTranslateTest(w http.ResponseWriter, r *http.Request) {
 	log.Printf("translate test ok=%v model=%s fallback=%v latency=%dms err=%s",
 		res.OK, res.ModelUsed, res.FallbackUsed, res.LatencyMs, res.Error)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTranslateJobs(w http.ResponseWriter, r *http.Request) {
+	if s.translateJobs == nil {
+		writeError(w, http.StatusServiceUnavailable, "translation job manager unavailable")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		activeOnly := strings.EqualFold(r.URL.Query().Get("active_only"), "true") || r.URL.Query().Get("active_only") == "1"
+		jobs, err := s.translateJobs.ListJobs(r.Context(), activeOnly)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, translate.JobsResponse{Jobs: jobs})
+	case http.MethodPost:
+		var req translate.SubmitJobRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json payload: "+err.Error())
+			return
+		}
+		if err := validateChapterParams(req.SourceDir, req.MangaDir, storage.NormalizeChapterBase(req.ChapterDir)); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		snap, err := s.translateJobs.Submit(r.Context(), req)
+		if err != nil {
+			if errors.Is(err, translate.ErrTranslatorDisabled) {
+				writeError(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		log.Printf("translate job QUEUED id=%s manga=%q chapter=%q pages=%d initial_done=%d",
+			snap.JobID, snap.MangaTitle, snap.ChapterName, snap.TotalPages, snap.CompletedPages)
+		writeJSON(w, http.StatusAccepted, snap)
+	case http.MethodDelete:
+		cancelled, err := s.translateJobs.CancelAll(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		log.Printf("translate jobs CANCELLED ALL count=%d", cancelled)
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) handleTranslateJobByID(w http.ResponseWriter, r *http.Request) {
+	if s.translateJobs == nil {
+		writeError(w, http.StatusServiceUnavailable, "translation job manager unavailable")
+		return
+	}
+	jobID := strings.TrimPrefix(r.URL.Path, "/api/v1/translate/jobs/")
+	jobID = strings.Trim(jobID, "/")
+	if jobID == "" {
+		writeError(w, http.StatusBadRequest, "job_id is required")
+		return
+	}
+	if r.Method != http.MethodDelete {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	cancelled, err := s.translateJobs.CancelJob(r.Context(), jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	log.Printf("translate job CANCEL id=%s found=%v", jobID, cancelled)
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled})
 }
 
 func minInt(a, b int) int {

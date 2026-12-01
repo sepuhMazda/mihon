@@ -115,6 +115,38 @@ func OpenStore(dbPath, backupWorkDir string, nasStore storage.Store) (*Store, er
 		PRIMARY KEY (source_dir, manga_dir, chapter_dir, target_lang)
 	);
 	CREATE INDEX IF NOT EXISTS idx_translated_chapters_lang ON translated_chapters(target_lang, source_dir, manga_dir);
+
+	CREATE TABLE IF NOT EXISTS translation_jobs (
+		job_id          TEXT PRIMARY KEY,
+		source_dir      TEXT NOT NULL,
+		manga_dir       TEXT NOT NULL,
+		chapter_dir     TEXT NOT NULL,
+		manga_title     TEXT NOT NULL DEFAULT '',
+		chapter_name    TEXT NOT NULL DEFAULT '',
+		manga_id        INTEGER NOT NULL DEFAULT 0,
+		chapter_id      INTEGER NOT NULL DEFAULT 0,
+		target_lang     TEXT NOT NULL,
+		source_lang     TEXT NOT NULL DEFAULT 'auto',
+		status          TEXT NOT NULL DEFAULT 'queued',
+		total_pages     INTEGER NOT NULL DEFAULT 0,
+		completed_pages INTEGER NOT NULL DEFAULT 0,
+		failed_pages    INTEGER NOT NULL DEFAULT 0,
+		last_error      TEXT NOT NULL DEFAULT '',
+		created_at      INTEGER NOT NULL,
+		updated_at      INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_translation_jobs_status ON translation_jobs(status, created_at);
+
+	CREATE TABLE IF NOT EXISTS translation_job_pages (
+		job_id      TEXT NOT NULL,
+		page_index  INTEGER NOT NULL,
+		page_hash   TEXT NOT NULL,
+		blocks_gzip BLOB NOT NULL,
+		status      TEXT NOT NULL DEFAULT 'pending',
+		error       TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (job_id, page_index)
+	);
+	CREATE INDEX IF NOT EXISTS idx_job_pages_status ON translation_job_pages(job_id, status, page_index);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
