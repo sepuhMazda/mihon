@@ -310,8 +310,19 @@ data class RemoteTranslatedChapterRequest(
 )
 
 @Serializable
+data class RemoteTranslatedChapterDetail(
+    @SerialName("pages_done")
+    val pagesDone: Int = 0,
+    @SerialName("total_pages")
+    val totalPages: Int = 0,
+    @SerialName("updated_at")
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
 data class RemoteTranslatedChaptersManifest(
     val languages: Map<String, Map<String, Map<String, List<String>>>> = emptyMap(),
+    val details: Map<String, Map<String, Map<String, Map<String, RemoteTranslatedChapterDetail>>>> = emptyMap(),
 )
 
 @Serializable

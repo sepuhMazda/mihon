@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.translation.ChapterTranslationProgress
+import eu.kanade.tachiyomi.data.translation.ChapterTranslationStats
 import me.saket.swipe.SwipeableActionsBox
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.BookmarkAdd
@@ -61,6 +62,7 @@ fun MangaChapterListItem(
     bookmark: Boolean,
     selected: Boolean,
     isTranslated: Boolean = false,
+    translationStats: ChapterTranslationStats? = null,
     translationProgress: ChapterTranslationProgress? = null,
     downloadIndicatorEnabled: Boolean,
     downloadStateProvider: () -> Download.State,
@@ -145,12 +147,12 @@ fun MangaChapterListItem(
                     )
                     if (translationProgress != null) {
                         val label = if (translationProgress.queued || translationProgress.totalPages <= 0) {
-                            "Queued"
+                            "Antre..."
                         } else {
                             "TR ${translationProgress.completedPages}/${translationProgress.totalPages}"
                         }
                         Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            color = Color(0xFF1565C0),
                             shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.padding(start = 6.dp),
                         ) {
@@ -162,28 +164,38 @@ fun MangaChapterListItem(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(10.dp),
                                     strokeWidth = 1.6.dp,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = Color.White,
                                 )
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = Color.White,
                                     maxLines = 1,
                                 )
                             }
                         }
-                    } else if (isTranslated) {
+                    } else if (isTranslated || translationStats != null) {
+                        val stats = translationStats
+                        val isComplete = stats == null || stats.totalPages <= 0 || stats.isComplete
+                        val badgeLabel = when {
+                            stats != null && stats.totalPages > 0 && stats.isComplete ->
+                                "TR ${stats.pagesDone}/${stats.totalPages} ✓"
+                            stats != null && stats.totalPages > 0 ->
+                                "TR ${stats.pagesDone}/${stats.totalPages}"
+                            else -> "TR ✓"
+                        }
+                        val badgeBg = if (isComplete) Color(0xFF2E7D32) else Color(0xFFEF6C00)
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            color = badgeBg,
                             shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.padding(start = 6.dp),
                         ) {
                             Text(
-                                text = "TR",
+                                text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = Color.White,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                                 maxLines = 1,
                             )

@@ -45,6 +45,7 @@ fun LibraryContent(
     getDisplayMode: (Int) -> PreferenceMutableState<LibraryDisplayMode>,
     getColumnsForOrientation: (Boolean) -> PreferenceMutableState<Int>,
     getItemsForCategory: (Category) -> List<LibraryItem>,
+    activeTranslationBanner: @Composable () -> Unit = {},
 ) {
     Column(
         modifier = Modifier.padding(
@@ -75,6 +76,8 @@ fun LibraryContent(
                 },
             )
         }
+
+        activeTranslationBanner()
 
         PullRefresh(
             refreshing = isRefreshing,

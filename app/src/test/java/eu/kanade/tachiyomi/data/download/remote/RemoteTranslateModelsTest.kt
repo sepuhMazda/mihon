@@ -110,4 +110,39 @@ class RemoteTranslateModelsTest {
         val encoded = json.encodeToString(RemoteTranslateConfigUpdateRequest.serializer(), req)
         encoded shouldContain "\"text_fallback_models\":[]"
     }
+
+    @Test
+    fun `parses live Jetson v1_6_1 manifest with per-chapter page counts`() {
+        val raw = """
+            {
+              "languages": {
+                "id": {
+                  "Hitomi (JA)": {
+                    "Karami Zakari Dousoukaihen": ["doujinshi_Chapter"]
+                  }
+                }
+              },
+              "details": {
+                "id": {
+                  "Hitomi (JA)": {
+                    "Karami Zakari Dousoukaihen": {
+                      "doujinshi_Chapter": {
+                        "pages_done": 8,
+                        "total_pages": 98,
+                        "updated_at": 1796129845
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val manifest = json.decodeFromString<RemoteTranslatedChaptersManifest>(raw)
+        val detail = manifest.details["id"]?.get("Hitomi (JA)")
+            ?.get("Karami Zakari Dousoukaihen")
+            ?.get("doujinshi_Chapter")
+        detail?.pagesDone shouldBe 8
+        detail?.totalPages shouldBe 98
+    }
 }

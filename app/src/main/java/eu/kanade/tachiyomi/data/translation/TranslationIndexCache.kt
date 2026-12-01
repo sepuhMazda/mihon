@@ -8,6 +8,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.download.remote.RemoteStorageClient
+import eu.kanade.tachiyomi.data.download.remote.RemoteTranslatedChapterDetail
 import eu.kanade.tachiyomi.data.download.remote.RemoteTranslatedChapterRequest
 import eu.kanade.tachiyomi.data.download.remote.RemoteTranslatedChaptersManifest
 import eu.kanade.tachiyomi.source.Source
@@ -34,9 +35,36 @@ import tachiyomi.domain.storage.service.RemoteStoragePreferences
 import tachiyomi.domain.storage.service.TranslationPreferences
 import java.io.File
 
+data class ChapterTranslationStats(
+    val pagesDone: Int = 0,
+    val totalPages: Int = 0,
+) {
+    val isComplete: Boolean
+        get() = totalPages > 0 && pagesDone >= totalPages
+}
+
+data class MangaTranslationSummary(
+    val translatedChapters: Int = 0,
+    val completeChapters: Int = 0,
+    val singleChapterPagesDone: Int = 0,
+    val singleChapterTotalPages: Int = 0,
+) {
+    val hasAnyTranslation: Boolean
+        get() = translatedChapters > 0
+
+    val isFullyTranslated: Boolean
+        get() = translatedChapters > 0 &&
+            completeChapters == translatedChapters &&
+            (
+                translatedChapters > 1 ||
+                    singleChapterTotalPages <= 0 ||
+                    singleChapterPagesDone >= singleChapterTotalPages
+                )
+}
+
 /**
- * In-memory, disk-persisted, and NAS-synced index of translated chapters per target language,
- * powering O(1) Library Home and Chapter List badges across devices.
+ * In-memory, disk-persisted, and NAS-synced index of translated chapters (including per-chapter
+ * page counts) per target language, powering O(1) Library Home and Chapter List indicators.
  */
 @Inject
 @SingleIn(AppScope::class)
@@ -64,7 +92,7 @@ class TranslationIndexCache(
     private var sourceDirLowerById: Map<Long, String> = emptyMap()
 
     private val diskCacheFile: AtomicFile
-        get() = AtomicFile(File(context.noBackupFilesDir, "translated_chapters_v1.json"))
+        get() = AtomicFile(File(context.noBackupFilesDir, "translated_chapters_v2.json"))
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -97,35 +125,64 @@ class TranslationIndexCache(
             .launchIn(scope)
     }
 
+    fun getMangaSummary(
+        mangaTitle: String,
+        sourceId: Long,
+        targetLang: String = translationPreferences.targetLang.get(),
+    ): MangaTranslationSummary {
+        val langKey = targetLang.lowercase()
+        val sourceDirKey = sourceDirLowerById[sourceId] ?: return MangaTranslationSummary()
+        val mangaDirKey = downloadProvider.getMangaDirName(mangaTitle).lowercase()
+        val chaptersMap = snapshot.byLang[langKey]?.get(sourceDirKey)?.get(mangaDirKey)
+            ?: return MangaTranslationSummary()
+        if (chaptersMap.isEmpty()) return MangaTranslationSummary()
+
+        val completeCount = chaptersMap.values.count { it.isComplete }
+        val single = if (chaptersMap.size == 1) chaptersMap.values.first() else null
+        return MangaTranslationSummary(
+            translatedChapters = chaptersMap.size,
+            completeChapters = completeCount,
+            singleChapterPagesDone = single?.pagesDone ?: 0,
+            singleChapterTotalPages = single?.totalPages ?: 0,
+        )
+    }
+
     fun getTranslatedChapterCount(
         mangaTitle: String,
         sourceId: Long,
         targetLang: String = translationPreferences.targetLang.get(),
-    ): Int {
-        val langKey = targetLang.lowercase()
-        val sourceDirKey = sourceDirLowerById[sourceId] ?: return 0
-        val mangaDirKey = downloadProvider.getMangaDirName(mangaTitle).lowercase()
-        return snapshot.byLang[langKey]?.get(sourceDirKey)?.get(mangaDirKey)?.size ?: 0
-    }
+    ): Int = getMangaSummary(mangaTitle, sourceId, targetLang).translatedChapters
 
-    fun getTranslatedChapterIds(
+    fun getChapterStats(
         chapters: List<Chapter>,
         mangaTitle: String,
         sourceId: Long,
         targetLang: String = translationPreferences.targetLang.get(),
-    ): Set<Long> {
+    ): Map<Long, ChapterTranslationStats> {
         val langKey = targetLang.lowercase()
-        val sourceDirKey = sourceDirLowerById[sourceId] ?: return emptySet()
+        val sourceDirKey = sourceDirLowerById[sourceId] ?: return emptyMap()
         val mangaDirKey = downloadProvider.getMangaDirName(mangaTitle).lowercase()
-        val translatedChapters = snapshot.byLang[langKey]?.get(sourceDirKey)?.get(mangaDirKey) ?: return emptySet()
-        if (translatedChapters.isEmpty()) return emptySet()
+        val translatedChapters = snapshot.byLang[langKey]?.get(sourceDirKey)?.get(mangaDirKey) ?: return emptyMap()
+        if (translatedChapters.isEmpty()) return emptyMap()
 
-        return chapters
-            .filter { ch ->
-                downloadProvider.getValidChapterDirNames(ch.name, ch.scanlator, ch.url)
-                    .any { it.removeSuffix(".cbz").lowercase() in translatedChapters }
+        val result = HashMap<Long, ChapterTranslationStats>()
+        for (ch in chapters) {
+            val matched = downloadProvider.getValidChapterDirNames(ch.name, ch.scanlator, ch.url)
+                .firstNotNullOfOrNull { translatedChapters[it.removeSuffix(".cbz").lowercase()] }
+            if (matched != null) {
+                result[ch.id] = matched
             }
-            .mapTo(HashSet()) { it.id }
+        }
+        return result
+    }
+
+    fun getChapterStat(
+        chapter: Chapter,
+        mangaTitle: String,
+        sourceId: Long,
+        targetLang: String = translationPreferences.targetLang.get(),
+    ): ChapterTranslationStats? {
+        return getChapterStats(listOf(chapter), mangaTitle, sourceId, targetLang)[chapter.id]
     }
 
     fun markChapterTranslated(
@@ -141,19 +198,48 @@ class TranslationIndexCache(
         val chapterDir = downloadProvider.getChapterDirName(chapter.name, chapter.scanlator, chapter.url)
             .removeSuffix(".cbz")
         val lang = targetLang.lowercase()
+        val nowSec = System.currentTimeMillis() / 1000L
 
         scope.launch(Dispatchers.IO) {
+            var syncedPagesDone = pagesDone
+            var syncedTotalPages = totalPages
+
             mutex.withLock {
                 val updatedLangs = snapshot.raw.languages.toMutableMap()
                 val sourcesMap = updatedLangs[lang].orEmpty().toMutableMap()
                 val mangasMap = sourcesMap[sourceDir].orEmpty().toMutableMap()
                 val chaptersSet = mangasMap[mangaDir].orEmpty().toMutableSet()
-                val added = chaptersSet.add(chapterDir)
-                if (added) {
+                val addedChapter = chaptersSet.add(chapterDir)
+
+                val updatedDetails = snapshot.raw.details.toMutableMap()
+                val detSources = updatedDetails[lang].orEmpty().toMutableMap()
+                val detMangas = detSources[sourceDir].orEmpty().toMutableMap()
+                val detChapters = detMangas[mangaDir].orEmpty().toMutableMap()
+                val prev = detChapters[chapterDir]
+                val nextDone = maxOf(prev?.pagesDone ?: 0, pagesDone)
+                val nextTotal = maxOf(prev?.totalPages ?: 0, totalPages, nextDone)
+                syncedPagesDone = nextDone
+                syncedTotalPages = nextTotal
+
+                val changedDetail = prev == null || prev.pagesDone != nextDone || prev.totalPages != nextTotal
+                if (addedChapter || changedDetail) {
                     mangasMap[mangaDir] = chaptersSet.sorted()
                     sourcesMap[sourceDir] = mangasMap
                     updatedLangs[lang] = sourcesMap
-                    val newRaw = RemoteTranslatedChaptersManifest(languages = updatedLangs)
+
+                    detChapters[chapterDir] = RemoteTranslatedChapterDetail(
+                        pagesDone = nextDone,
+                        totalPages = nextTotal,
+                        updatedAt = nowSec,
+                    )
+                    detMangas[mangaDir] = detChapters
+                    detSources[sourceDir] = detMangas
+                    updatedDetails[lang] = detSources
+
+                    val newRaw = RemoteTranslatedChaptersManifest(
+                        languages = updatedLangs,
+                        details = updatedDetails,
+                    )
                     snapshot = buildSnapshot(newRaw)
                     if (source.id !in sourceDirLowerById) {
                         sourceDirLowerById = sourceDirLowerById + (source.id to sourceDir.lowercase())
@@ -171,8 +257,8 @@ class TranslationIndexCache(
                             manga = mangaDir,
                             chapter = chapterDir,
                             targetLang = lang,
-                            pagesDone = pagesDone,
-                            totalPages = totalPages,
+                            pagesDone = syncedPagesDone,
+                            totalPages = syncedTotalPages,
                         ),
                     )
                 }.onFailure { e ->
@@ -241,9 +327,15 @@ class TranslationIndexCache(
         remote: RemoteTranslatedChaptersManifest,
     ): RemoteTranslatedChaptersManifest {
         val mergedLangs = mutableMapOf<String, MutableMap<String, MutableMap<String, MutableSet<String>>>>()
+        val mergedDetails = mutableMapOf<
+            String,
+            MutableMap<String, MutableMap<String, MutableMap<String, RemoteTranslatedChapterDetail>>>,
+            >()
+
         fun ingest(m: RemoteTranslatedChaptersManifest) {
             for ((lang, sources) in m.languages) {
-                val targetSources = mergedLangs.getOrPut(lang.lowercase()) { mutableMapOf() }
+                val lKey = lang.lowercase()
+                val targetSources = mergedLangs.getOrPut(lKey) { mutableMapOf() }
                 for ((src, mangas) in sources) {
                     val targetMangas = targetSources.getOrPut(src) { mutableMapOf() }
                     for ((manga, chapters) in mangas) {
@@ -254,28 +346,78 @@ class TranslationIndexCache(
                     }
                 }
             }
+            for ((lang, sources) in m.details) {
+                val lKey = lang.lowercase()
+                val targetSources = mergedDetails.getOrPut(lKey) { mutableMapOf() }
+                for ((src, mangas) in sources) {
+                    val targetMangas = targetSources.getOrPut(src) { mutableMapOf() }
+                    for ((manga, chapters) in mangas) {
+                        val targetChapters = targetMangas.getOrPut(manga) { mutableMapOf() }
+                        for ((ch, detail) in chapters) {
+                            val chKey = ch.removeSuffix(".cbz")
+                            val prev = targetChapters[chKey]
+                            targetChapters[chKey] = if (prev == null) {
+                                detail
+                            } else {
+                                RemoteTranslatedChapterDetail(
+                                    pagesDone = maxOf(prev.pagesDone, detail.pagesDone),
+                                    totalPages = maxOf(prev.totalPages, detail.totalPages),
+                                    updatedAt = maxOf(prev.updatedAt, detail.updatedAt),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
         ingest(local)
         ingest(remote)
+
         return RemoteTranslatedChaptersManifest(
             languages = mergedLangs.mapValues { (_, sources) ->
                 sources.mapValues { (_, mangas) ->
                     mangas.mapValues { (_, chapters) -> chapters.sorted() }
                 }
             },
+            details = mergedDetails.mapValues { (_, sources) ->
+                sources.mapValues { (_, mangas) ->
+                    mangas.mapValues { (_, chapters) -> chapters.toMap() }
+                }
+            },
         )
     }
 
     private fun buildSnapshot(manifest: RemoteTranslatedChaptersManifest): Snapshot {
-        val byLang = mutableMapOf<String, MutableMap<String, MutableMap<String, MutableSet<String>>>>()
+        val byLang =
+            mutableMapOf<String, MutableMap<String, MutableMap<String, MutableMap<String, ChapterTranslationStats>>>>()
+
         for ((lang, sources) in manifest.languages) {
             val langMap = byLang.getOrPut(lang.lowercase()) { mutableMapOf() }
             for ((src, mangas) in sources) {
                 val srcMap = langMap.getOrPut(src.lowercase()) { mutableMapOf() }
                 for ((manga, chapters) in mangas) {
-                    val chSet = srcMap.getOrPut(manga.lowercase()) { mutableSetOf() }
+                    val chMap = srcMap.getOrPut(manga.lowercase()) { mutableMapOf() }
                     for (ch in chapters) {
-                        chSet.add(ch.removeSuffix(".cbz").lowercase())
+                        val chKey = ch.removeSuffix(".cbz").lowercase()
+                        chMap.putIfAbsent(chKey, ChapterTranslationStats())
+                    }
+                }
+            }
+        }
+
+        for ((lang, sources) in manifest.details) {
+            val langMap = byLang.getOrPut(lang.lowercase()) { mutableMapOf() }
+            for ((src, mangas) in sources) {
+                val srcMap = langMap.getOrPut(src.lowercase()) { mutableMapOf() }
+                for ((manga, chapters) in mangas) {
+                    val chMap = srcMap.getOrPut(manga.lowercase()) { mutableMapOf() }
+                    for ((ch, detail) in chapters) {
+                        val chKey = ch.removeSuffix(".cbz").lowercase()
+                        val prev = chMap[chKey]
+                        chMap[chKey] = ChapterTranslationStats(
+                            pagesDone = maxOf(prev?.pagesDone ?: 0, detail.pagesDone),
+                            totalPages = maxOf(prev?.totalPages ?: 0, detail.totalPages),
+                        )
                     }
                 }
             }
@@ -289,7 +431,7 @@ class TranslationIndexCache(
 
     private data class Snapshot(
         val raw: RemoteTranslatedChaptersManifest,
-        val byLang: Map<String, Map<String, Map<String, Set<String>>>>,
+        val byLang: Map<String, Map<String, Map<String, Map<String, ChapterTranslationStats>>>>,
     ) {
         companion object {
             val EMPTY = Snapshot(RemoteTranslatedChaptersManifest(), emptyMap())

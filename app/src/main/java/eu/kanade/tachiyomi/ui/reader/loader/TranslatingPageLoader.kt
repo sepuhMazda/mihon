@@ -46,7 +46,8 @@ internal class TranslatingPageLoader(
     private val uiPages = ConcurrentHashMap<Int, ReaderPage>()
     private val activeJobs = ConcurrentHashMap<Int, Job>()
     private val errorReported = AtomicBoolean(false)
-    private val translatedPageCount = AtomicInteger(0)
+    private val completedPageIndices = ConcurrentHashMap.newKeySet<Int>()
+    private val trackedPagesDone = AtomicInteger(0)
 
     // Private chapter instance exclusively for delegatePages so delegate preload never mutates uiPages.
     private val delegateChapter = ReaderChapter(readerChapter.chapter)
@@ -68,6 +69,13 @@ internal class TranslatingPageLoader(
 
         delegatePages.clear()
         uiPages.clear()
+        completedPageIndices.clear()
+        val existingDone = translationIndexCache.getChapterStat(
+            chapter = readerChapter.chapter,
+            mangaTitle = mangaTitle,
+            sourceId = source.id,
+        )?.pagesDone ?: 0
+        trackedPagesDone.set(existingDone)
         return rawPages.map { raw ->
             delegatePages[raw.index] = raw
             ReaderPage(raw.index, raw.url, raw.imageUrl).also { ui ->
@@ -166,8 +174,8 @@ internal class TranslatingPageLoader(
             uiPage.progress = 60
             val rawBytes = readRawBytesWithRetry(rawPage)
 
-            val renderedFile = try {
-                translationRepository.translateAndRenderToFile(rawBytes, force = force)
+            val rendered = try {
+                translationRepository.translateAndRenderWithMeta(rawBytes, force = force)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 // Graceful fallback: show original image instead of breaking reading, but notify once per chapter.
@@ -181,18 +189,28 @@ internal class TranslatingPageLoader(
                 return
             }
 
-            val doneCount = translatedPageCount.incrementAndGet()
-            if (doneCount == 1 || doneCount == delegatePages.size) {
+            val totalPages = delegatePages.size.coerceAtLeast(1)
+            val isNewInSession = completedPageIndices.add(uiPage.index)
+            val updatedDone = if (rendered.freshlyTranslated && isNewInSession) {
+                trackedPagesDone.updateAndGet { prev ->
+                    maxOf(prev + 1, completedPageIndices.size).coerceAtMost(totalPages)
+                }
+            } else {
+                trackedPagesDone.updateAndGet { prev ->
+                    maxOf(prev, completedPageIndices.size).coerceAtMost(totalPages)
+                }
+            }
+            if (isNewInSession || rendered.freshlyTranslated) {
                 translationIndexCache.markChapterTranslated(
                     source = source,
                     mangaTitle = mangaTitle,
                     chapter = readerChapter.chapter,
-                    pagesDone = doneCount,
-                    totalPages = delegatePages.size.coerceAtLeast(doneCount),
+                    pagesDone = updatedDone,
+                    totalPages = totalPages,
                 )
             }
 
-            uiPage.stream = { renderedFile.inputStream() }
+            uiPage.stream = { rendered.file.inputStream() }
             uiPage.progress = 100
             uiPage.status = Page.State.Ready
         } catch (e: Throwable) {

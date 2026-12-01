@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.util.fastAll
 import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastMap
+import eu.kanade.presentation.components.ActiveTranslationBanner
 import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
 import eu.kanade.presentation.manga.components.ChapterHeader
@@ -61,6 +62,7 @@ import eu.kanade.tachiyomi.source.getNameForMangaInfo
 import eu.kanade.tachiyomi.ui.manga.ChapterList
 import eu.kanade.tachiyomi.ui.manga.MangaViewModel
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import mihon.app.di.appGraph
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.roundedfilled.PlayArrow
 import tachiyomi.domain.chapter.model.Chapter
@@ -423,12 +425,23 @@ private fun MangaScreenSmallImpl(
                         key = MangaScreenItem.CHAPTER_HEADER,
                         contentType = MangaScreenItem.CHAPTER_HEADER,
                     ) {
-                        ChapterHeader(
-                            enabled = !isAnySelected,
-                            chapterCount = chapters.size,
-                            missingChapterCount = state.missingChapterCount,
-                            onClick = onFilterClicked,
-                        )
+                        val mangaActiveTranslations = remember(state.chapters) {
+                            state.chapters.mapNotNull { it.translationProgress }
+                        }
+                        val appContext = LocalContext.current
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            ActiveTranslationBanner(
+                                activeChapters = mangaActiveTranslations,
+                                showMangaTitle = false,
+                                onCancelAll = { appContext.appGraph.chapterTranslationManager.cancelAll() },
+                            )
+                            ChapterHeader(
+                                enabled = !isAnySelected,
+                                chapterCount = chapters.size,
+                                missingChapterCount = state.missingChapterCount,
+                                onClick = onFilterClicked,
+                            )
+                        }
                     }
 
                     sharedChapterItems(
@@ -651,12 +664,23 @@ fun MangaScreenLargeImpl(
                                 key = MangaScreenItem.CHAPTER_HEADER,
                                 contentType = MangaScreenItem.CHAPTER_HEADER,
                             ) {
-                                ChapterHeader(
-                                    enabled = !isAnySelected,
-                                    chapterCount = chapters.size,
-                                    missingChapterCount = state.missingChapterCount,
-                                    onClick = onFilterButtonClicked,
-                                )
+                                val mangaActiveTranslations = remember(state.chapters) {
+                                    state.chapters.mapNotNull { it.translationProgress }
+                                }
+                                val appContext = LocalContext.current
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    ActiveTranslationBanner(
+                                        activeChapters = mangaActiveTranslations,
+                                        showMangaTitle = false,
+                                        onCancelAll = { appContext.appGraph.chapterTranslationManager.cancelAll() },
+                                    )
+                                    ChapterHeader(
+                                        enabled = !isAnySelected,
+                                        chapterCount = chapters.size,
+                                        missingChapterCount = state.missingChapterCount,
+                                        onClick = onFilterButtonClicked,
+                                    )
+                                }
                             }
 
                             sharedChapterItems(
@@ -777,6 +801,7 @@ private fun LazyListScope.sharedChapterItems(
                     bookmark = item.chapter.bookmark,
                     selected = item.selected,
                     isTranslated = item.isTranslated,
+                    translationStats = item.translationStats,
                     translationProgress = item.translationProgress,
                     downloadIndicatorEnabled = !isAnyChapterSelected && !manga.isLocal(),
                     downloadStateProvider = { item.downloadState },

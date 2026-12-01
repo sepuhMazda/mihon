@@ -60,7 +60,7 @@ class TranslationRepository(
         val key = "$targetLang:$pageHash"
 
         if (!force) {
-            readLocalJson(pageHash, targetLang)?.let { return@withContext it }
+            readLocalJson(pageHash, targetLang)?.let { return@withContext it.copy(cached = true) }
         }
 
         // Deduplicate concurrent requests for the exact same page.
@@ -83,17 +83,27 @@ class TranslationRepository(
         }
     }
 
+    data class RenderedTranslation(
+        val file: File,
+        val freshlyTranslated: Boolean,
+    )
+
     suspend fun translateAndRenderToFile(
         rawImageBytes: ByteArray,
         force: Boolean = false,
-    ): File = withContext(Dispatchers.IO) {
+    ): File = translateAndRenderWithMeta(rawImageBytes, force).file
+
+    suspend fun translateAndRenderWithMeta(
+        rawImageBytes: ByteArray,
+        force: Boolean = false,
+    ): RenderedTranslation = withContext(Dispatchers.IO) {
         val targetLang = translationPreferences.targetLang.get()
         val pageHash = sha256Hex(rawImageBytes)
         val renderedFile = renderedFileFor(pageHash, targetLang)
 
         if (!force && renderedFile.exists() && renderedFile.length() > 0L) {
             diagnostics.info("Repo", "Render cache HIT hash=${pageHash.take(10)} lang=$targetLang")
-            return@withContext renderedFile
+            return@withContext RenderedTranslation(file = renderedFile, freshlyTranslated = false)
         }
 
         if (force) {
@@ -107,7 +117,7 @@ class TranslationRepository(
             "Repo",
             "Rendered hash=${pageHash.take(10)} blocks=${translation.blocks.size} engine=${translation.engine}",
         )
-        renderedFile
+        RenderedTranslation(file = renderedFile, freshlyTranslated = !translation.cached)
     }
 
     suspend fun saveManualEdit(

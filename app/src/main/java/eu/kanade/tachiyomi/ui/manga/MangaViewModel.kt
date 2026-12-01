@@ -47,6 +47,7 @@ import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.translation.ChapterTranslationManager
 import eu.kanade.tachiyomi.data.translation.ChapterTranslationProgress
+import eu.kanade.tachiyomi.data.translation.ChapterTranslationStats
 import eu.kanade.tachiyomi.data.translation.TranslationIndexCache
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
@@ -616,7 +617,7 @@ class MangaViewModel(
         val isLocal = manga.isLocal()
         val queuedDownloads = if (isLocal) emptyMap() else downloadManager.getQueuedDownloadsByChapterId()
         val downloadedChapterIds = if (isLocal) emptySet() else downloadManager.getDownloadedChapterIds(this, manga)
-        val translatedChapterIds = translationIndexCache.getTranslatedChapterIds(
+        val translatedStatsByChapterId = translationIndexCache.getChapterStats(
             chapters = this,
             mangaTitle = manga.title,
             sourceId = manga.source,
@@ -630,11 +631,13 @@ class MangaViewModel(
                 downloaded -> Download.State.DOWNLOADED
                 else -> Download.State.NOT_DOWNLOADED
             }
+            val stats = translatedStatsByChapterId[chapter.id]
 
             ChapterList.Item(
                 chapter = chapter,
                 downloadState = downloadState,
-                isTranslated = chapter.id in translatedChapterIds,
+                isTranslated = stats != null,
+                translationStats = stats,
                 translationProgress = activeTranslations[chapter.id],
             )
         }
@@ -1245,6 +1248,7 @@ sealed class ChapterList {
         val downloadState: Download.State,
         val selected: Boolean = false,
         val isTranslated: Boolean = false,
+        val translationStats: ChapterTranslationStats? = null,
         val translationProgress: ChapterTranslationProgress? = null,
     ) : ChapterList() {
         val id = chapter.id

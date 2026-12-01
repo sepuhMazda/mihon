@@ -26,6 +26,7 @@ import eu.kanade.tachiyomi.util.system.notify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,9 +51,12 @@ import tachiyomi.source.local.io.Format
 
 data class ChapterTranslationProgress(
     val mangaId: Long,
+    val mangaTitle: String = "",
     val chapterId: Long,
+    val chapterName: String = "",
     val completedPages: Int = 0,
     val totalPages: Int = 0,
+    val failedPages: Int = 0,
     val queued: Boolean = true,
 )
 
@@ -76,12 +80,25 @@ class ChapterTranslationManager(
 ) {
 
     private val mutex = Mutex()
+    private val jobsLock = Any()
+    private val activeJobs = mutableListOf<Job>()
 
     private val _activeChapters = MutableStateFlow<Map<Long, ChapterTranslationProgress>>(emptyMap())
     val activeChapters: StateFlow<Map<Long, ChapterTranslationProgress>> = _activeChapters.asStateFlow()
 
+    fun cancelAll() {
+        val toCancel = synchronized(jobsLock) {
+            activeJobs.toList().also { activeJobs.clear() }
+        }
+        toCancel.forEach { it.cancel() }
+        _activeChapters.value = emptyMap()
+        context.cancelNotification(NOTIFICATION_ID)
+        diagnostics.info("Batch", "Cancelled all background translation jobs", sendToServer = true)
+    }
+
     fun translateChapters(manga: Manga, chapters: List<Chapter>): Boolean {
-        if (chapters.isEmpty()) return false
+        val pendingChapters = chapters.filterNot { it.id in _activeChapters.value }
+        if (pendingChapters.isEmpty()) return false
         if (!remoteStoragePreferences.isConfiguredAndEnabled()) {
             diagnostics.error("Batch", "Remote NAS not configured/enabled", sendToServer = false)
             showComplete(
@@ -90,123 +107,156 @@ class ChapterTranslationManager(
             )
             return false
         }
-        diagnostics.info("Batch", "Queued ${chapters.size} chapters for '${manga.title}'", sendToServer = true)
+        diagnostics.info("Batch", "Queued ${pendingChapters.size} chapters for '${manga.title}'", sendToServer = true)
 
         // Register all requested chapters immediately so queued indicators appear in UI right away.
         _activeChapters.update { current ->
-            current + chapters.associate { ch ->
+            current + pendingChapters.associate { ch ->
                 ch.id to ChapterTranslationProgress(
                     mangaId = manga.id,
+                    mangaTitle = manga.title,
                     chapterId = ch.id,
+                    chapterName = ch.name,
                     queued = true,
                 )
             }
         }
 
-        appScope.launch(Dispatchers.IO) {
-            mutex.withLock {
-                val source = sourceManager.getOrStub(manga.source)
-                var translatedChapters = 0
-                var failedPages = 0
-                var lastErrorMessage: String? = null
+        val job = appScope.launch(Dispatchers.IO) {
+            try {
+                mutex.withLock {
+                    val source = sourceManager.getOrStub(manga.source)
+                    var translatedChapters = 0
+                    var failedPages = 0
+                    var lastErrorMessage: String? = null
 
-                for (chapter in chapters) {
-                    var loader: PageLoader? = null
-                    var succeededPagesInChapter = 0
-                    var totalPagesInChapter = 0
-                    try {
-                        val readerChapter = ReaderChapter(chapter)
-                        loader = createPageLoader(manga, source, readerChapter)
-                        val pages = loader.getPages().onEach { it.chapter = readerChapter }
-                        readerChapter.state = ReaderChapter.State.Loaded(pages)
-                        totalPagesInChapter = pages.size
+                    for (chapter in pendingChapters) {
+                        var loader: PageLoader? = null
+                        var succeededPagesInChapter = 0
+                        var failedPagesInChapter = 0
+                        var totalPagesInChapter = 0
+                        try {
+                            val readerChapter = ReaderChapter(chapter)
+                            loader = createPageLoader(manga, source, readerChapter)
+                            val pages = loader.getPages().onEach { it.chapter = readerChapter }
+                            readerChapter.state = ReaderChapter.State.Loaded(pages)
+                            totalPagesInChapter = pages.size
 
-                        _activeChapters.update { current ->
-                            current + (
-                                chapter.id to ChapterTranslationProgress(
-                                    mangaId = manga.id,
-                                    chapterId = chapter.id,
-                                    completedPages = 0,
-                                    totalPages = pages.size,
-                                    queued = false,
-                                )
-                                )
-                        }
-
-                        pages.forEachIndexed { idx, page ->
-                            showProgress(
-                                title = "Translating ${manga.title}",
-                                content = "${chapter.name} • Page ${idx + 1}/${pages.size}",
-                                progress = idx,
-                                max = pages.size,
-                            )
-                            try {
-                                if (page.status != Page.State.Ready || page.stream == null) {
-                                    loader.loadPage(page)
-                                    val terminal = page.statusFlow.first {
-                                        it == Page.State.Ready || it is Page.State.Error
-                                    }
-                                    if (terminal is Page.State.Error) {
-                                        throw terminal.error
-                                    }
-                                }
-                                val stream = page.stream?.invoke() ?: continue
-                                val rawBytes = stream.use { it.readBytes() }
-                                translationRepository.getOrTranslatePage(rawBytes)
-                                succeededPagesInChapter++
-                            } catch (e: Throwable) {
-                                if (e is CancellationException) throw e
-                                failedPages++
-                                lastErrorMessage = e.message ?: e::class.java.simpleName
-                                diagnostics.warn("Batch", "${chapter.name} page ${idx + 1} failed", e)
-                            }
                             _activeChapters.update { current ->
                                 current + (
                                     chapter.id to ChapterTranslationProgress(
                                         mangaId = manga.id,
+                                        mangaTitle = manga.title,
                                         chapterId = chapter.id,
-                                        completedPages = idx + 1,
+                                        chapterName = chapter.name,
+                                        completedPages = 0,
                                         totalPages = pages.size,
+                                        failedPages = 0,
                                         queued = false,
                                     )
                                     )
                             }
-                        }
 
-                        if (succeededPagesInChapter > 0) {
-                            translatedChapters++
-                            translationIndexCache.markChapterTranslated(
-                                source = source,
-                                mangaTitle = manga.title,
-                                chapter = chapter,
-                                pagesDone = succeededPagesInChapter,
-                                totalPages = totalPagesInChapter,
-                            )
-                        }
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        lastErrorMessage = e.message ?: e::class.java.simpleName
-                        diagnostics.error("Batch", "Chapter '${chapter.name}' failed", e)
-                    } finally {
-                        loader?.recycle()
-                        _activeChapters.update { it - chapter.id }
-                    }
-                }
+                            pages.forEachIndexed { idx, page ->
+                                showProgress(
+                                    title = "Translating ${manga.title}",
+                                    content = "${chapter.name} • Page ${idx + 1}/${pages.size}",
+                                    progress = idx,
+                                    max = pages.size,
+                                )
+                                try {
+                                    if (page.status != Page.State.Ready || page.stream == null) {
+                                        loader.loadPage(page)
+                                        val terminal = page.statusFlow.first {
+                                            it == Page.State.Ready || it is Page.State.Error
+                                        }
+                                        if (terminal is Page.State.Error) {
+                                            throw terminal.error
+                                        }
+                                    }
+                                    val stream = page.stream?.invoke() ?: continue
+                                    val rawBytes = stream.use { it.readBytes() }
+                                    translationRepository.getOrTranslatePage(rawBytes)
+                                    succeededPagesInChapter++
+                                    translationIndexCache.markChapterTranslated(
+                                        source = source,
+                                        mangaTitle = manga.title,
+                                        chapter = chapter,
+                                        pagesDone = succeededPagesInChapter,
+                                        totalPages = totalPagesInChapter,
+                                    )
+                                } catch (e: Throwable) {
+                                    if (e is CancellationException) throw e
+                                    failedPages++
+                                    failedPagesInChapter++
+                                    lastErrorMessage = e.message ?: e::class.java.simpleName
+                                    diagnostics.warn("Batch", "${chapter.name} page ${idx + 1} failed", e)
+                                }
+                                _activeChapters.update { current ->
+                                    current + (
+                                        chapter.id to ChapterTranslationProgress(
+                                            mangaId = manga.id,
+                                            mangaTitle = manga.title,
+                                            chapterId = chapter.id,
+                                            chapterName = chapter.name,
+                                            completedPages = idx + 1,
+                                            totalPages = pages.size,
+                                            failedPages = failedPagesInChapter,
+                                            queued = false,
+                                        )
+                                        )
+                                }
+                            }
 
-                val summary = buildString {
-                    append("${manga.title}: $translatedChapters/${chapters.size} chapters")
-                    if (failedPages > 0) {
-                        append(" ($failedPages pages failed")
-                        lastErrorMessage?.take(80)?.let { append(": $it") }
-                        append(")")
-                    } else if (translatedChapters < chapters.size && lastErrorMessage != null) {
-                        append(" (${lastErrorMessage.take(80)})")
+                            if (succeededPagesInChapter > 0) {
+                                translatedChapters++
+                                translationIndexCache.markChapterTranslated(
+                                    source = source,
+                                    mangaTitle = manga.title,
+                                    chapter = chapter,
+                                    pagesDone = succeededPagesInChapter,
+                                    totalPages = totalPagesInChapter,
+                                )
+                            }
+                        } catch (e: Throwable) {
+                            if (e is CancellationException) throw e
+                            lastErrorMessage = e.message ?: e::class.java.simpleName
+                            diagnostics.error("Batch", "Chapter '${chapter.name}' failed", e)
+                        } finally {
+                            loader?.recycle()
+                            _activeChapters.update { it - chapter.id }
+                        }
                     }
+
+                    val summary = buildString {
+                        append("${manga.title}: $translatedChapters/${pendingChapters.size} chapters")
+                        if (failedPages > 0) {
+                            append(" ($failedPages pages failed")
+                            lastErrorMessage?.take(80)?.let { append(": $it") }
+                            append(")")
+                        } else if (translatedChapters < pendingChapters.size && lastErrorMessage != null) {
+                            append(" (${lastErrorMessage.take(80)})")
+                        }
+                    }
+                    showComplete(
+                        title = if (translatedChapters > 0) "Translation complete" else "Translation failed",
+                        content = summary,
+                    )
                 }
-                showComplete(
-                    title = if (translatedChapters > 0) "Translation complete" else "Translation failed",
-                    content = summary,
-                )
+            } catch (e: CancellationException) {
+                pendingChapters.forEach { ch ->
+                    _activeChapters.update { it - ch.id }
+                }
+                context.cancelNotification(NOTIFICATION_ID)
+                throw e
+            }
+        }
+        synchronized(jobsLock) {
+            activeJobs.add(job)
+        }
+        job.invokeOnCompletion {
+            synchronized(jobsLock) {
+                activeJobs.remove(job)
             }
         }
         return true

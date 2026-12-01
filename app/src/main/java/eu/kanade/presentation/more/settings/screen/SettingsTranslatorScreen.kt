@@ -98,8 +98,10 @@ data object SettingsTranslatorScreen : SearchableSettings {
         val translationPreferences = remember { context.appGraph.translationPreferences }
         val translationRepository = remember { context.appGraph.translationRepository }
         val translationDiagnostics = remember { context.appGraph.translationDiagnostics }
+        val chapterTranslationManager = remember { context.appGraph.chapterTranslationManager }
 
         val diagLogs by translationDiagnostics.logsText.collectAsState()
+        val activeJobs by chapterTranslationManager.activeChapters.collectAsState()
         var serverConfig by remember { mutableStateOf<RemoteTranslateConfigResponse?>(null) }
         var serverStatus by remember { mutableStateOf<RemoteTranslateStatusResponse?>(null) }
         var statusSubtitle by remember { mutableStateOf<String?>(null) }
@@ -230,6 +232,34 @@ data object SettingsTranslatorScreen : SearchableSettings {
             Preference.PreferenceGroup(
                 title = "Jetson Server Status",
                 preferenceItems = buildList {
+                    val activeCurrent = activeJobs.values.firstOrNull { !it.queued } ?: activeJobs.values.firstOrNull()
+                    val activeJobSubtitle = if (activeCurrent == null) {
+                        "Idle (tidak ada proses translate berjalan)"
+                    } else {
+                        val queuedExtra = (activeJobs.size - 1).coerceAtLeast(0)
+                        val progressText = if (activeCurrent.queued || activeCurrent.totalPages <= 0) {
+                            "menyiapkan..."
+                        } else {
+                            "hal ${activeCurrent.completedPages}/${activeCurrent.totalPages}"
+                        }
+                        val queueSuffix = if (queuedExtra > 0) " (+$queuedExtra antre)" else ""
+                        "${activeCurrent.mangaTitle} — ${activeCurrent.chapterName} " +
+                            "($progressText)$queueSuffix • Tap to stop"
+                    }
+                    add(
+                        Preference.PreferenceItem.TextPreference(
+                            title = "Active translation",
+                            subtitle = activeJobSubtitle,
+                            onClick = if (activeCurrent != null) {
+                                {
+                                    chapterTranslationManager.cancelAll()
+                                    context.toast("Stopped background translation")
+                                }
+                            } else {
+                                null
+                            },
+                        ),
+                    )
                     add(
                         Preference.PreferenceItem.TextPreference(
                             title = stringResource(MR.strings.pref_translate_status),

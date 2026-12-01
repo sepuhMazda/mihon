@@ -133,6 +133,7 @@ class LibraryViewModel(
             prefs.filterStarted,
             prefs.filterBookmarked,
             prefs.filterCompleted,
+            prefs.filterTranslated,
             prefs.filterIntervalCustom,
             *trackFilters.values.toTypedArray(),
         )
@@ -235,6 +236,7 @@ class LibraryViewModel(
         val filterStarted = preferences.filterStarted
         val filterBookmarked = preferences.filterBookmarked
         val filterCompleted = preferences.filterCompleted
+        val filterTranslated = preferences.filterTranslated
         val filterIntervalCustom = preferences.filterIntervalCustom
 
         val isNotLoggedInAnyTrack = trackingFilter.isEmpty()
@@ -263,6 +265,12 @@ class LibraryViewModel(
             applyFilter(filterCompleted) { it.libraryManga.manga.status.toInt() == SManga.COMPLETED }
         }
 
+        val filterFnTranslated: (LibraryItem) -> Boolean = {
+            applyFilter(filterTranslated) {
+                it.badges.translatedCount > 0 || it.badges.translationState == TranslationBadgeState.ACTIVE
+            }
+        }
+
         val filterFnIntervalCustom: (LibraryItem) -> Boolean = {
             if (skipOutsideReleasePeriod) {
                 applyFilter(filterIntervalCustom) { it.libraryManga.manga.fetchInterval < 0 }
@@ -288,6 +296,7 @@ class LibraryViewModel(
                 filterFnStarted(it) &&
                 filterFnBookmarked(it) &&
                 filterFnCompleted(it) &&
+                filterFnTranslated(it) &&
                 filterFnIntervalCustom(it) &&
                 filterFnTracking(it)
         }
@@ -401,6 +410,7 @@ class LibraryViewModel(
             libraryPreferences.filterStarted.changes(),
             libraryPreferences.filterBookmarked.changes(),
             libraryPreferences.filterCompleted.changes(),
+            libraryPreferences.filterTranslated.changes(),
             libraryPreferences.filterIntervalCustom.changes(),
         ) {
             ItemPreferences(
@@ -415,7 +425,8 @@ class LibraryViewModel(
                 filterStarted = it[8] as TriState,
                 filterBookmarked = it[9] as TriState,
                 filterCompleted = it[10] as TriState,
-                filterIntervalCustom = it[11] as TriState,
+                filterTranslated = it[11] as TriState,
+                filterIntervalCustom = it[12] as TriState,
             )
         }
     }
@@ -437,16 +448,45 @@ class LibraryViewModel(
                 .mapTo(mutableSetOf()) { it.manga.source }
                 .associateWith { sourceManager.getOrStub(it) }
             val downloadCounts = downloadManager.getDownloadCounts(libraryManga.map { it.manga })
-            val translatingMangaIds = activeTranslations.values.mapTo(HashSet()) { it.mangaId }
+            val activeByMangaId = activeTranslations.values.groupBy { it.mangaId }
             libraryManga.map { manga ->
                 val source = sources.getValue(manga.manga.source)
                 val downloadCount = downloadCounts.getValue(manga.id)
-                val translatedCount = translationIndexCache.getTranslatedChapterCount(
+                val summary = translationIndexCache.getMangaSummary(
                     mangaTitle = manga.manga.title,
                     sourceId = manga.manga.source,
                     targetLang = targetLang,
                 )
-                val isTranslating = manga.id in translatingMangaIds
+                val activeForManga = activeByMangaId[manga.id]
+                val runningJob = activeForManga?.firstOrNull { !it.queued } ?: activeForManga?.firstOrNull()
+                val (badgeLabel, badgeState) = when {
+                    runningJob != null -> {
+                        val label = if (!runningJob.queued && runningJob.totalPages > 0) {
+                            "TR ${runningJob.completedPages}/${runningJob.totalPages}"
+                        } else {
+                            "TR..."
+                        }
+                        label to TranslationBadgeState.ACTIVE
+                    }
+                    summary.hasAnyTranslation -> {
+                        if (summary.isFullyTranslated) {
+                            val label = if (summary.translatedChapters > 1) {
+                                "TR ${summary.translatedChapters} ✓"
+                            } else {
+                                "TR ✓"
+                            }
+                            label to TranslationBadgeState.COMPLETE
+                        } else {
+                            val label = if (summary.translatedChapters == 1 && summary.singleChapterTotalPages > 0) {
+                                "TR ${summary.singleChapterPagesDone}/${summary.singleChapterTotalPages}"
+                            } else {
+                                "TR ${summary.translatedChapters} ch"
+                            }
+                            label to TranslationBadgeState.PARTIAL
+                        }
+                    }
+                    else -> "" to TranslationBadgeState.NONE
+                }
                 LibraryItem(
                     libraryManga = manga,
                     downloadCount = downloadCount,
@@ -475,8 +515,9 @@ class LibraryViewModel(
                         } else {
                             ""
                         },
-                        translatedCount = translatedCount,
-                        isTranslating = isTranslating,
+                        translatedCount = summary.translatedChapters,
+                        translationBadgeLabel = badgeLabel,
+                        translationState = badgeState,
                     ),
                 )
             }
@@ -796,6 +837,7 @@ class LibraryViewModel(
         val filterStarted: TriState,
         val filterBookmarked: TriState,
         val filterCompleted: TriState,
+        val filterTranslated: TriState,
         val filterIntervalCustom: TriState,
     )
 

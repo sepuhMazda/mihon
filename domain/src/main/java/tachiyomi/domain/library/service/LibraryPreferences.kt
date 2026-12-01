@@ -95,6 +95,11 @@ class LibraryPreferences(
         TriState.DISABLED,
     )
 
+    val filterTranslated: Preference<TriState> = preferenceStore.getEnum(
+        "pref_filter_library_translated_v1",
+        TriState.DISABLED,
+    )
+
     val filterIntervalCustom: Preference<TriState> = preferenceStore.getEnum(
         "pref_filter_library_interval_custom",
         TriState.DISABLED,
