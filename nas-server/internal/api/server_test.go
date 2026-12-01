@@ -613,6 +613,10 @@ func TestTranslationCachingAndFallback(t *testing.T) {
 	if len(gotCh) != 1 || gotCh[0] != "Chapter 1" {
 		t.Fatalf("unexpected translated chapter manifest: %#v", chManifest)
 	}
+	gotDetail := chManifest.Details["id"]["Hitomi (EN)"]["Test Manga"]["Chapter 1"]
+	if gotDetail.PagesDone != 20 || gotDetail.TotalPages != 20 {
+		t.Fatalf("unexpected translated chapter detail: %#v", gotDetail)
+	}
 }
 
 func TestTranslateRemoteConfigModelsAndTestEndpoint(t *testing.T) {

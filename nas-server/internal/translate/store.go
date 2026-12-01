@@ -48,8 +48,15 @@ type ChapterRecord struct {
 	UpdatedAt  int64  `json:"updated_at"`
 }
 
+type ChapterProgressInfo struct {
+	PagesDone  int   `json:"pages_done"`
+	TotalPages int   `json:"total_pages"`
+	UpdatedAt  int64 `json:"updated_at"`
+}
+
 type TranslatedChaptersManifest struct {
-	Languages map[string]map[string]map[string][]string `json:"languages"`
+	Languages map[string]map[string]map[string][]string                        `json:"languages"`
+	Details   map[string]map[string]map[string]map[string]ChapterProgressInfo `json:"details,omitempty"`
 }
 
 type Store struct {
@@ -230,9 +237,10 @@ func (s *Store) PutChapterRecord(ctx context.Context, rec ChapterRecord) error {
 func (s *Store) ChapterManifest(ctx context.Context) (TranslatedChaptersManifest, error) {
 	manifest := TranslatedChaptersManifest{
 		Languages: make(map[string]map[string]map[string][]string),
+		Details:   make(map[string]map[string]map[string]map[string]ChapterProgressInfo),
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT target_lang, source_dir, manga_dir, chapter_dir
+		SELECT target_lang, source_dir, manga_dir, chapter_dir, pages_done, total_pages, updated_at
 		FROM translated_chapters
 		ORDER BY target_lang, source_dir, manga_dir, chapter_dir
 	`)
@@ -242,8 +250,12 @@ func (s *Store) ChapterManifest(ctx context.Context) (TranslatedChaptersManifest
 	defer rows.Close()
 
 	for rows.Next() {
-		var lang, src, manga, ch string
-		if err := rows.Scan(&lang, &src, &manga, &ch); err != nil {
+		var (
+			lang, src, manga, ch string
+			pagesDone, totalPages int
+			updatedAt             int64
+		)
+		if err := rows.Scan(&lang, &src, &manga, &ch, &pagesDone, &totalPages, &updatedAt); err != nil {
 			return manifest, err
 		}
 		if manifest.Languages[lang] == nil {
@@ -253,6 +265,21 @@ func (s *Store) ChapterManifest(ctx context.Context) (TranslatedChaptersManifest
 			manifest.Languages[lang][src] = make(map[string][]string)
 		}
 		manifest.Languages[lang][src][manga] = append(manifest.Languages[lang][src][manga], ch)
+
+		if manifest.Details[lang] == nil {
+			manifest.Details[lang] = make(map[string]map[string]map[string]ChapterProgressInfo)
+		}
+		if manifest.Details[lang][src] == nil {
+			manifest.Details[lang][src] = make(map[string]map[string]ChapterProgressInfo)
+		}
+		if manifest.Details[lang][src][manga] == nil {
+			manifest.Details[lang][src][manga] = make(map[string]ChapterProgressInfo)
+		}
+		manifest.Details[lang][src][manga][ch] = ChapterProgressInfo{
+			PagesDone:  pagesDone,
+			TotalPages: totalPages,
+			UpdatedAt:  updatedAt,
+		}
 	}
 	return manifest, rows.Err()
 }
