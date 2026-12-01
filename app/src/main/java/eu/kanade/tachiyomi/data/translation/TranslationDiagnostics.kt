@@ -71,7 +71,11 @@ class TranslationDiagnostics(
 
     fun error(tag: String, message: String, error: Throwable? = null, sendToServer: Boolean = true) {
         val full = if (error != null) {
-            "$message (${error::class.java.simpleName}: ${error.message})"
+            val frames = error.stackTrace
+                .take(4)
+                .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+            val stackPart = if (frames.isNotEmpty()) " [$frames]" else ""
+            "$message (${error::class.java.simpleName}: ${error.message})$stackPart"
         } else {
             message
         }

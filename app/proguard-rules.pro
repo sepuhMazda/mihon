@@ -91,3 +91,12 @@
     public <init>();
     public void destroy();
 }
+
+# Firebase Components & ML Kit (R8 Full Mode strips <init>() when consumer rules only keep the class name)
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+-keep class com.google.mlkit.common.internal.MlKitInitProvider { *; }
+-keep class com.google.mlkit.common.internal.MlKitComponentDiscoveryService { *; }
+-keep class com.google.mlkit.vision.text.bundled.** { *; }
+-keep class com.google.android.gms.dynamite.descriptors.com.google.mlkit.** { *; }
