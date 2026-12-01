@@ -330,3 +330,72 @@ data class RemoteTranslateClientLogRequest(
     val level: String,
     val message: String,
 )
+
+@Serializable
+data class RemoteTranslateJobPage(
+    val index: Int,
+    @SerialName("page_hash")
+    val pageHash: String,
+    val blocks: List<RemoteTranslationBlock> = emptyList(),
+    @SerialName("already_cached")
+    val alreadyCached: Boolean = false,
+)
+
+@Serializable
+data class RemoteTranslateJobRequest(
+    val source: String,
+    val manga: String,
+    val chapter: String,
+    @SerialName("manga_title")
+    val mangaTitle: String = "",
+    @SerialName("chapter_name")
+    val chapterName: String = "",
+    @SerialName("manga_id")
+    val mangaId: Long = 0L,
+    @SerialName("chapter_id")
+    val chapterId: Long = 0L,
+    @SerialName("target_lang")
+    val targetLang: String = "id",
+    @SerialName("source_lang")
+    val sourceLang: String = "auto",
+    val pages: List<RemoteTranslateJobPage>,
+)
+
+@Serializable
+data class RemoteTranslateJobSnapshot(
+    @SerialName("job_id")
+    val jobId: String,
+    val source: String = "",
+    val manga: String = "",
+    val chapter: String = "",
+    @SerialName("manga_title")
+    val mangaTitle: String = "",
+    @SerialName("chapter_name")
+    val chapterName: String = "",
+    @SerialName("manga_id")
+    val mangaId: Long = 0L,
+    @SerialName("chapter_id")
+    val chapterId: Long = 0L,
+    @SerialName("target_lang")
+    val targetLang: String = "id",
+    @SerialName("source_lang")
+    val sourceLang: String = "auto",
+    val status: String = "",
+    @SerialName("total_pages")
+    val totalPages: Int = 0,
+    @SerialName("completed_pages")
+    val completedPages: Int = 0,
+    @SerialName("failed_pages")
+    val failedPages: Int = 0,
+    @SerialName("last_error")
+    val lastError: String = "",
+    @SerialName("created_at")
+    val createdAt: Long = 0L,
+    @SerialName("updated_at")
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class RemoteTranslateJobsResponse(
+    val jobs: List<RemoteTranslateJobSnapshot> = emptyList(),
+)

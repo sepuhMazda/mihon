@@ -69,6 +69,10 @@ fun LibraryTab() {
     val chapterTranslationManager = remember { context.appGraph.chapterTranslationManager }
     val activeTranslations by chapterTranslationManager.activeChapters.collectAsStateWithLifecycle()
 
+    LaunchedEffect(Unit) {
+        chapterTranslationManager.refreshServerJobs()
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
 
     val onClickRefresh: suspend (Category?) -> Boolean = { category ->

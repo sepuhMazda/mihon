@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.translation.ChapterTranslationProgress
 import eu.kanade.tachiyomi.data.translation.ChapterTranslationStats
+import eu.kanade.tachiyomi.data.translation.TranslationPhase
 import me.saket.swipe.SwipeableActionsBox
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.BookmarkAdd
@@ -146,10 +147,16 @@ fun MangaChapterListItem(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (translationProgress != null) {
-                        val label = if (translationProgress.queued || translationProgress.totalPages <= 0) {
-                            "Antre..."
-                        } else {
-                            "TR ${translationProgress.completedPages}/${translationProgress.totalPages}"
+                        val label = when {
+                            translationProgress.phase == TranslationPhase.LOCAL_OCR &&
+                                translationProgress.totalPages > 0 ->
+                                "OCR ${translationProgress.completedPages}/${translationProgress.totalPages}"
+                            translationProgress.phase == TranslationPhase.SERVER_QUEUED -> "Antre Jetson"
+                            translationProgress.phase == TranslationPhase.SERVER_RUNNING &&
+                                translationProgress.totalPages > 0 ->
+                                "Jetson ${translationProgress.completedPages}/${translationProgress.totalPages}"
+                            translationProgress.queued || translationProgress.totalPages <= 0 -> "Antre..."
+                            else -> "TR ${translationProgress.completedPages}/${translationProgress.totalPages}"
                         }
                         Surface(
                             color = Color(0xFF1565C0),

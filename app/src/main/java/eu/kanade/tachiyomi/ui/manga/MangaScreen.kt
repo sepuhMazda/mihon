@@ -92,6 +92,7 @@ fun MangaScreen(
     val isHttpSource = remember { successState.source is HttpSource }
 
     LaunchedEffect(successState.manga, viewModel.source) {
+        context.appGraph.chapterTranslationManager.refreshServerJobs()
         if (isHttpSource) {
             try {
                 withContext(Dispatchers.IO) {
@@ -174,7 +175,7 @@ fun MangaScreen(
             viewModel.toggleAllSelection(false)
             context.toast(
                 if (started) {
-                    "Translating ${chapters.size} chapter(s) in background..."
+                    "Menyiapkan OCR ${chapters.size} chapter untuk dikirim ke server Jetson..."
                 } else {
                     "Configure Remote NAS server in Settings first"
                 },

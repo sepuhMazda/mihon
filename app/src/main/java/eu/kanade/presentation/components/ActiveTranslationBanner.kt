@@ -20,10 +20,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.data.translation.ChapterTranslationProgress
+import eu.kanade.tachiyomi.data.translation.TranslationPhase
 
 /**
- * Compact live status bar showing the currently running background translation job
- * (manga, chapter, page progress, queued count) with a one-tap Stop action.
+ * Compact live status bar showing the currently running local OCR or Jetson server-side
+ * translation job (manga, chapter, page progress, queued count) with a one-tap Stop action.
  */
 @Composable
 fun ActiveTranslationBanner(
@@ -37,21 +38,39 @@ fun ActiveTranslationBanner(
 
     val current = activeChapters.firstOrNull { !it.queued } ?: activeChapters.first()
     val queuedCount = (activeChapters.size - 1).coerceAtLeast(0)
+    val isServerSide = current.phase == TranslationPhase.SERVER_RUNNING ||
+        current.phase == TranslationPhase.SERVER_QUEUED
 
+    val prefix = when (current.phase) {
+        TranslationPhase.LOCAL_OCR -> "Menyiapkan OCR"
+        TranslationPhase.SERVER_RUNNING, TranslationPhase.SERVER_QUEUED -> "Server Jetson"
+        TranslationPhase.LOCAL_TRANSLATING -> "Translating"
+    }
     val titleLine = if (showMangaTitle && current.mangaTitle.isNotBlank()) {
-        "Translating: ${current.mangaTitle}"
+        "$prefix: ${current.mangaTitle}"
     } else {
-        "Translating chapter..."
+        when (current.phase) {
+            TranslationPhase.LOCAL_OCR -> "Menyiapkan OCR (tunggu kirim ke Jetson)..."
+            TranslationPhase.SERVER_RUNNING, TranslationPhase.SERVER_QUEUED ->
+                "Diterjemahkan di Jetson (aman tutup app)"
+            TranslationPhase.LOCAL_TRANSLATING -> "Translating chapter..."
+        }
     }
     val detailLine = buildString {
         if (current.chapterName.isNotBlank()) {
             append(current.chapterName)
             append(" • ")
         }
-        if (current.queued || current.totalPages <= 0) {
-            append("Menyiapkan halaman...")
-        } else {
-            append("Hal ${current.completedPages}/${current.totalPages}")
+        when {
+            current.phase == TranslationPhase.LOCAL_OCR && current.totalPages > 0 -> {
+                append("OCR ${current.completedPages}/${current.totalPages}")
+            }
+            current.queued || current.totalPages <= 0 -> {
+                append(if (isServerSide) "Antre di Jetson..." else "Menyiapkan halaman...")
+            }
+            else -> {
+                append("Hal ${current.completedPages}/${current.totalPages}")
+            }
         }
         if (current.failedPages > 0) {
             append(" (${current.failedPages} gagal)")
@@ -59,16 +78,30 @@ fun ActiveTranslationBanner(
         if (queuedCount > 0) {
             append(" • +$queuedCount antre")
         }
+        if (isServerSide && showMangaTitle) {
+            append(" • Aman tutup app")
+        }
+    }
+
+    val containerColor = if (isServerSide) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val contentColor = if (isServerSide) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        color = containerColor,
+        contentColor = contentColor,
         tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (onClick != null) {
+                if (onClick != null && current.mangaId != 0L) {
                     Modifier.clickable { onClick(current.mangaId) }
                 } else {
                     Modifier
@@ -86,7 +119,7 @@ fun ActiveTranslationBanner(
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = contentColor,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -99,7 +132,7 @@ fun ActiveTranslationBanner(
                     Text(
                         text = detailLine,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                        color = contentColor.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -117,13 +150,13 @@ fun ActiveTranslationBanner(
                     progress = { (current.completedPages.toFloat() / current.totalPages.toFloat()).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.primaryContainer,
+                    trackColor = containerColor,
                 )
             } else {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.primaryContainer,
+                    trackColor = containerColor,
                 )
             }
         }

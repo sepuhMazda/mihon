@@ -88,6 +88,43 @@ class TranslationRepository(
         val freshlyTranslated: Boolean,
     )
 
+    data class ExtractedOcrPage(
+        val pageHash: String,
+        val blocks: List<RemoteTranslationBlock>,
+        val alreadyCached: Boolean,
+    )
+
+    /**
+     * Checks local + Jetson caches first; if uncached, runs fast on-device ML Kit OCR
+     * without calling 9Router so the extracted text payload can be offloaded to Jetson's job queue.
+     */
+    suspend fun extractOcrForServerJob(rawImageBytes: ByteArray): ExtractedOcrPage = withContext(Dispatchers.IO) {
+        val targetLang = translationPreferences.targetLang.get()
+        val pageHash = sha256Hex(rawImageBytes)
+
+        if (readLocalJson(pageHash, targetLang) != null) {
+            return@withContext ExtractedOcrPage(pageHash = pageHash, blocks = emptyList(), alreadyCached = true)
+        }
+        if (remoteStoragePreferences.isConfiguredAndEnabled()) {
+            val remoteCached = runCatching {
+                remoteStorageClient.getCachedTranslation(pageHash, targetLang)
+            }.getOrNull()
+            if (remoteCached != null) {
+                writeLocalJson(remoteCached)
+                return@withContext ExtractedOcrPage(pageHash = pageHash, blocks = emptyList(), alreadyCached = true)
+            }
+        }
+
+        val sourceScript = translationPreferences.sourceScript.get()
+        val bitmap = PageBitmapDecoder.decode(rawImageBytes, mutable = false)
+        val blocks = try {
+            ocrEngine.extractBlocks(bitmap, sourceScript)
+        } finally {
+            bitmap.recycle()
+        }
+        ExtractedOcrPage(pageHash = pageHash, blocks = blocks, alreadyCached = false)
+    }
+
     suspend fun translateAndRenderToFile(
         rawImageBytes: ByteArray,
         force: Boolean = false,

@@ -563,6 +563,60 @@ class RemoteStorageClient(
         }
     }
 
+    suspend fun submitTranslateJob(payload: RemoteTranslateJobRequest): RemoteTranslateJobSnapshot =
+        withContext(Dispatchers.IO) {
+            executeWithFailover { baseUrl, httpClient ->
+                val body = json.encodeToString(RemoteTranslateJobRequest.serializer(), payload)
+                    .toRequestBody(JSON_MEDIA_TYPE)
+                val req = requestBuilder(baseUrl, "/api/v1/translate/jobs").post(body).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val respBody = resp.body.string()
+                    if (!resp.isSuccessful) {
+                        throw IOException("Submit translate job HTTP ${resp.code}: $respBody")
+                    }
+                    json.decodeFromString<RemoteTranslateJobSnapshot>(respBody)
+                }
+            }
+        }
+
+    suspend fun listTranslateJobs(activeOnly: Boolean = true): Result<RemoteTranslateJobsResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                executeWithFailover { baseUrl, httpClient ->
+                    val url = buildUrl(
+                        baseUrl = baseUrl,
+                        path = "/api/v1/translate/jobs",
+                        params = if (activeOnly) mapOf("active_only" to "true") else emptyMap(),
+                    )
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("Authorization", "Bearer ${requireToken()}")
+                        .get()
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        val respBody = resp.body.string()
+                        if (!resp.isSuccessful) {
+                            throw IOException("List translate jobs HTTP ${resp.code}: $respBody")
+                        }
+                        json.decodeFromString<RemoteTranslateJobsResponse>(respBody)
+                    }
+                }
+            }
+        }
+
+    suspend fun cancelAllTranslateJobs(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithFailover { baseUrl, httpClient ->
+                val req = requestBuilder(baseUrl, "/api/v1/translate/jobs").delete().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("Cancel translate jobs HTTP ${resp.code}: ${resp.body.string()}")
+                    }
+                }
+            }
+        }
+    }
+
     fun sendTranslationClientLog(level: String, message: String) {
         runCatching {
             executeWithFailover { baseUrl, httpClient ->

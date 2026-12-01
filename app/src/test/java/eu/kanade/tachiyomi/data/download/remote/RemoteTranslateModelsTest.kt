@@ -145,4 +145,56 @@ class RemoteTranslateModelsTest {
         detail?.pagesDone shouldBe 8
         detail?.totalPages shouldBe 98
     }
+
+    @Test
+    fun `parses and encodes Jetson v1_7_0 server translation jobs`() {
+        val req = RemoteTranslateJobRequest(
+            source = "Hitomi (JA)",
+            manga = "Oyatsu no Jikan",
+            chapter = "manga_Chapter",
+            mangaTitle = "Oyatsu no Jikan",
+            chapterName = "Chapter",
+            mangaId = 10L,
+            chapterId = 20L,
+            targetLang = "id",
+            sourceLang = "auto",
+            pages = listOf(
+                RemoteTranslateJobPage(
+                    index = 0,
+                    pageHash = "abc123",
+                    alreadyCached = true,
+                ),
+            ),
+        )
+        val encoded = json.encodeToString(RemoteTranslateJobRequest.serializer(), req)
+        encoded shouldContain "\"already_cached\":true"
+
+        val jobsRaw = """
+            {
+              "jobs": [
+                {
+                  "job_id": "tr-1234abcd",
+                  "source": "Hitomi (JA)",
+                  "manga": "Oyatsu no Jikan",
+                  "chapter": "manga_Chapter",
+                  "manga_title": "Oyatsu no Jikan",
+                  "chapter_name": "Chapter",
+                  "manga_id": 10,
+                  "chapter_id": 20,
+                  "target_lang": "id",
+                  "status": "running",
+                  "total_pages": 224,
+                  "completed_pages": 55,
+                  "failed_pages": 0
+                }
+              ]
+            }
+        """.trimIndent()
+        val jobsResp = json.decodeFromString<RemoteTranslateJobsResponse>(jobsRaw)
+        jobsResp.jobs.size shouldBe 1
+        jobsResp.jobs[0].jobId shouldBe "tr-1234abcd"
+        jobsResp.jobs[0].status shouldBe "running"
+        jobsResp.jobs[0].completedPages shouldBe 55
+        jobsResp.jobs[0].totalPages shouldBe 224
+    }
 }

@@ -214,6 +214,7 @@ data object SettingsTranslatorScreen : SearchableSettings {
 
         LaunchedEffect(Unit) {
             loadServerState(showToast = false)
+            chapterTranslationManager.refreshServerJobs()
         }
 
         val cfg = serverConfig
@@ -242,8 +243,15 @@ data object SettingsTranslatorScreen : SearchableSettings {
                         } else {
                             "hal ${activeCurrent.completedPages}/${activeCurrent.totalPages}"
                         }
+                        val phaseTag = when (activeCurrent.phase) {
+                            eu.kanade.tachiyomi.data.translation.TranslationPhase.LOCAL_OCR -> "[OCR HP]"
+                            eu.kanade.tachiyomi.data.translation.TranslationPhase.SERVER_QUEUED,
+                            eu.kanade.tachiyomi.data.translation.TranslationPhase.SERVER_RUNNING,
+                            -> "[Jetson]"
+                            eu.kanade.tachiyomi.data.translation.TranslationPhase.LOCAL_TRANSLATING -> "[HP]"
+                        }
                         val queueSuffix = if (queuedExtra > 0) " (+$queuedExtra antre)" else ""
-                        "${activeCurrent.mangaTitle} — ${activeCurrent.chapterName} " +
+                        "$phaseTag ${activeCurrent.mangaTitle} — ${activeCurrent.chapterName} " +
                             "($progressText)$queueSuffix • Tap to stop"
                     }
                     add(
