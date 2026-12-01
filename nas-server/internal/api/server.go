@@ -23,7 +23,7 @@ import (
 	"mihon-nas-server/internal/translate"
 )
 
-const ServerVersion = "1.5.0"
+const ServerVersion = "1.5.1"
 
 type Server struct {
 	apiToken       string
@@ -79,10 +79,28 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/v1/translate/vision", s.withAuth(s.handleTranslateVision))
 	s.mux.HandleFunc("/api/v1/translate/manifest", s.withAuth(s.handleTranslateManifest))
 	s.mux.HandleFunc("/api/v1/translate/chapter", s.withAuth(s.handleTranslateChapter))
+	s.mux.HandleFunc("/api/v1/translate/client-log", s.withAuth(s.handleTranslateClientLog))
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	start := time.Now()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	s.mux.ServeHTTP(rec, r)
+
+	if strings.HasPrefix(r.URL.Path, "/api/v1/translate/") || rec.status >= 400 {
+		log.Printf("http %s %s status=%d elapsed=%s remote=%s",
+			r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond), r.RemoteAddr)
+	}
 }
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -743,6 +761,23 @@ func (s *Server) handleTranslateChapter(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"marked": true})
+}
+
+func (s *Server) handleTranslateClientLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var payload struct {
+		Level   string `json:"level"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&payload); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	log.Printf("client-translate [%s]: %s", strings.ToUpper(strings.TrimSpace(payload.Level)), strings.TrimSpace(payload.Message))
+	writeJSON(w, http.StatusOK, map[string]any{"logged": true})
 }
 
 func minInt(a, b int) int {
